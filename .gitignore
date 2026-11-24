@@ -23,6 +23,13 @@ db/
 output/
 app/data/poetry_user_data.json
 app/data/poetry_user_data.json.lock
+app/data/health_checkups.json
+app/data/poetry_chats.json
+app/data/poetry_memory.json
+app/data/poetry_salon.lock
+app/data/.poetry_user_data.lock
+instance/dnf_card_secret.txt
+*.bak_pre_*
 
 # Editor and diagnostic noise
 .vscode/

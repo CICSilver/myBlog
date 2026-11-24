@@ -1,16 +1,21 @@
 # tests/test_poetry.py
 # -*- coding: utf-8 -*-
+import io
 import json
 import os
+import shutil
+import subprocess
 import tempfile
 import threading
 import time
 import unittest
+import urllib.error
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
 from app import create_app
-from app.auth import CSRF_SESSION_KEY
+from app.auth import ADMIN_SESSION_KEY, CSRF_SESSION_KEY
 from app.poetry import (
     PoetryManager,
     get_poetry_manager,
@@ -26,7 +31,7 @@ from app.poetry import (
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 REAL_POEMS_PATH = PROJECT_ROOT / "app" / "data" / "poems.json"
 
-APPROVED_DYNASTIES = {"唐代", "五代", "北宋", "南宋", "金代", "元代", "明代", "清代"}
+APPROVED_DYNASTIES = {"汉魏六朝", "唐代", "五代", "北宋", "南宋", "金代", "元代", "明代", "清代"}
 APPROVED_STYLES = {"清丽婉约", "澄澈疏朗", "清骨入神", "俊逸风骨", "纤巧灵动", "纯粹深情"}
 APPROVED_MOODS = {"幽微相思", "别后怀人", "独立清醒", "苍茫通达", "恬淡隐逸", "微寒羁旅", "闲愁清冷"}
 APPROVED_THEMES = {
@@ -44,17 +49,17 @@ class TestPoetryDatasetIntegrity(unittest.TestCase):
             self.data = json.load(f)
 
     def test_total_poem_count_is_exactly_32(self):
-        """严格校验数据集总量为 40 首"""
+        """严格校验数据集总量为 365 首（全年每日一诗零重复典藏）"""
         poems = self.data.get("poems", [])
-        self.assertEqual(len(poems), 40, f"诗词数量应严格为 40 首，当前实际为 {len(poems)}")
-        self.assertEqual(self.data.get("total"), 40)
+        self.assertEqual(len(poems), 365, f"诗词数量应严格为 365 首，当前实际为 {len(poems)}")
+        self.assertEqual(self.data.get("total"), 365)
 
     def test_unique_poem_ids(self):
         """确保所有诗词 ID 唯一无重复且遵循 poem_XX 规范"""
         poems = self.data.get("poems", [])
         ids = [p["id"] for p in poems if "id" in p]
-        self.assertEqual(len(ids), 40)
-        self.assertEqual(len(set(ids)), 40, "存在重复的诗词 ID")
+        self.assertEqual(len(ids), 365)
+        self.assertEqual(len(set(ids)), 365, "存在重复的诗词 ID")
         for pid in ids:
             self.assertTrue(pid.startswith("poem_"), f"ID 命名格式异常: {pid}")
 
@@ -375,7 +380,7 @@ class TestTagWeightConvergenceAndRecommendation(unittest.TestCase):
     def test_softmax_probabilities_sum_to_one(self):
         """Softmax 计算得出的抽卡概率分布之和严格等于 1.0"""
         probs = self.manager.compute_recommendation_probabilities()
-        self.assertEqual(len(probs), 40)
+        self.assertEqual(len(probs), 365)
         total_prob = sum(probs.values())
         self.assertAlmostEqual(total_prob, 1.0, places=5)
 
@@ -497,24 +502,304 @@ class TestPoetryFlaskRoutes(unittest.TestCase):
         self.patcher.stop()
         self.temp_dir.cleanup()
 
-    def test_get_poetry_page_returns_200_html(self):
-        """GET /poetry 能够正常渲染 HTML 诗斋主页"""
+    @staticmethod
+    def _login_admin(client, csrf_token=None):
+        with client.session_transaction() as sess:
+            sess[ADMIN_SESSION_KEY] = True
+            if csrf_token:
+                sess[CSRF_SESSION_KEY] = csrf_token
+
+    def test_get_poetry_page_requires_admin_login_redirects_and_401(self):
+        """未登录访问 /poetry 时浏览器 302 跳转登录页，JSON/XHR 请求返回 401"""
         with self.app.test_client() as client:
+            res_html = client.get("/poetry", follow_redirects=False)
+            self.assertEqual(res_html.status_code, 302)
+            self.assertIn(self.app.config["ADMIN_LOGIN_PATH"], res_html.headers["Location"])
+            self.assertIn("next=/poetry", res_html.headers["Location"])
+
+            res_json = client.get("/poetry", headers={"Accept": "application/json"})
+            self.assertEqual(res_json.status_code, 401)
+
+    def test_get_poetry_page_returns_200_html(self):
+        """管理员登录后 GET /poetry 能够正常渲染 HTML 诗斋主页"""
+        with self.app.test_client() as client:
+            self._login_admin(client)
             res = client.get("/poetry")
             self.assertEqual(res.status_code, 200)
             self.assertIn("text/html", res.content_type)
             html = res.get_data(as_text=True)
             self.assertIn("诗斋", html)
 
+    def test_get_api_poetry_daily_returns_today_poem(self):
+        """GET /api/poetry/daily 公开返回当天每日一诗与日期"""
+        expected = self.test_manager.get_daily_poem()
+        with self.app.test_client() as client:
+            res = client.get("/api/poetry/daily")
+            self.assertEqual(res.status_code, 200)
+            data = res.get_json()
+            self.assertEqual(data["status"], "success")
+            self.assertEqual(data["date"], datetime.now().strftime("%Y-%m-%d"))
+            self.assertEqual(data["poem"]["id"], expected["id"])
+
+    def test_salon_thread_requires_admin_and_validates_poem_id(self):
+        """/api/poetry/salon/thread 强制管理员登录并校验 poem_id 存在"""
+        with self.app.test_client() as client:
+            unauth_json = client.get("/api/poetry/salon/thread?poem_id=poem_01", headers={"Accept": "application/json"})
+            self.assertEqual(unauth_json.status_code, 401)
+            unauth_browser = client.get("/api/poetry/salon/thread?poem_id=poem_01")
+            self.assertEqual(unauth_browser.status_code, 302)
+
+            self._login_admin(client)
+            res_missing = client.get("/api/poetry/salon/thread?poem_id=poem_not_exist_999")
+            self.assertEqual(res_missing.status_code, 404)
+
+    def test_salon_thread_proxies_upstream_and_defaults_to_today_poem(self):
+        """/api/poetry/salon/thread 缺省 poem_id 取今日诗并透传上游 JSON"""
+        today_id = self.test_manager.get_daily_poem()["id"]
+        captured_urls = []
+
+        class _FakeResp:
+            def __init__(self, payload):
+                self._raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+
+            def read(self):
+                return self._raw
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def fake_urlopen(req, timeout=None):
+            captured_urls.append((req.full_url, timeout))
+            return _FakeResp({
+                "status": "success",
+                "poem_id": today_id,
+                "messages": [{"role": "assistant", "content": "今夜宜煮雪烹茶。", "timestamp": "2026-11-13T20:30:00"}],
+                "memory_count": 3,
+            })
+
+        with self.app.test_client() as client:
+            self._login_admin(client)
+            with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+                res = client.get("/api/poetry/salon/thread")
+                self.assertEqual(res.status_code, 200)
+                data = res.get_json()
+                self.assertEqual(data["poem_id"], today_id)
+                self.assertEqual(data["memory_count"], 3)
+                self.assertEqual(len(data["messages"]), 1)
+                self.assertIn(f"/salon/thread?poem_id={today_id}", captured_urls[0][0])
+                self.assertEqual(captured_urls[0][1], 10)
+
+    def test_salon_thread_graceful_degradation_when_upstream_offline(self):
+        """上游离线时 /api/poetry/salon/thread 优雅降级返回 HTTP 200 与空线程"""
+        with self.app.test_client() as client:
+            self._login_admin(client)
+            with patch("urllib.request.urlopen", side_effect=urllib.error.URLError("Connection refused")):
+                res = client.get("/api/poetry/salon/thread?poem_id=poem_01")
+                self.assertEqual(res.status_code, 200)
+                data = res.get_json()
+                self.assertEqual(data["status"], "success")
+                self.assertEqual(data["poem_id"], "poem_01")
+                self.assertEqual(data["messages"], [])
+                self.assertEqual(data["memory_count"], 0)
+                self.assertTrue(data["upstream_offline"])
+
+    def test_salon_chat_requires_admin_csrf_and_validates_payload(self):
+        """POST /api/poetry/salon/chat 校验管理员权限、CSRF、poem_id、mode 与 message"""
+        with self.app.test_client() as client:
+            unauth = client.post("/api/poetry/salon/chat", json={"poem_id": "poem_01", "message": "好词"})
+            self.assertEqual(unauth.status_code, 401)
+
+            self._login_admin(client, csrf_token="salon_csrf_123")
+            no_csrf = client.post("/api/poetry/salon/chat", json={"poem_id": "poem_01", "message": "好词"})
+            self.assertEqual(no_csrf.status_code, 403)
+
+            headers = {"X-CSRF-Token": "salon_csrf_123"}
+            bad_poem = client.post("/api/poetry/salon/chat", headers=headers, json={"poem_id": "poem_404", "message": "好词"})
+            self.assertEqual(bad_poem.status_code, 404)
+
+            bad_mode = client.post("/api/poetry/salon/chat", headers=headers, json={"poem_id": "poem_01", "mode": "bad"})
+            self.assertEqual(bad_mode.status_code, 400)
+
+            empty_msg = client.post("/api/poetry/salon/chat", headers=headers, json={"poem_id": "poem_01", "message": "   "})
+            self.assertEqual(empty_msg.status_code, 400)
+
+            too_long = client.post("/api/poetry/salon/chat", headers=headers, json={"poem_id": "poem_01", "message": "字" * 2001})
+            self.assertEqual(too_long.status_code, 400)
+
+    def test_salon_chat_proxies_opening_chat_and_handles_offline_502(self):
+        """POST /api/poetry/salon/chat 正确转发 opening/chat 并附带管理员偏好，上游离线返回 502"""
+        self.test_manager.record_poem_like("poem_01", "like")
+        self.test_manager.record_excerpt_like("poem_01", "浅酒欲邀谁劝，深情惟有君知。", "like")
+        captured = []
+
+        class _FakeResp:
+            def __init__(self, payload):
+                self._raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+
+            def read(self):
+                return self._raw
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def fake_urlopen(req, timeout=None):
+            body = json.loads(req.data.decode("utf-8"))
+            captured.append((req.full_url, timeout, body))
+            return _FakeResp({
+                "status": "success",
+                "poem_id": body["poem"]["id"],
+                "messages": [{"role": "assistant", "content": "小山词最善以淡语写深情。"}],
+                "memory_count": 2,
+            })
+
+        with self.app.test_client() as client:
+            self._login_admin(client, csrf_token="salon_csrf_abc")
+            headers = {"X-CSRF-Token": "salon_csrf_abc"}
+
+            with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+                res_open = client.post(
+                    "/api/poetry/salon/chat",
+                    headers=headers,
+                    json={"poem_id": "poem_01", "mode": "opening"}
+                )
+                self.assertEqual(res_open.status_code, 200)
+                self.assertEqual(res_open.get_json()["memory_count"], 2)
+
+                res_chat = client.post(
+                    "/api/poetry/salon/chat",
+                    headers=headers,
+                    json={"poem_id": "poem_01", "mode": "chat", "message": "我也极喜欢柳垂江上影一句"}
+                )
+                self.assertEqual(res_chat.status_code, 200)
+
+            self.assertEqual(len(captured), 2)
+            open_url, open_to, open_body = captured[0]
+            self.assertTrue(open_url.endswith("/salon/evening_opening"))
+            self.assertEqual(open_to, 120)
+            self.assertEqual(open_body["poem"]["id"], "poem_01")
+            self.assertIn("poem_01", open_body["liked_poem_ids"])
+            self.assertEqual(len(open_body["liked_excerpts"]), 1)
+            self.assertFalse(open_body["force"])
+            self.assertFalse(open_body["is_scheduled_2030"])
+
+            chat_url, chat_to, chat_body = captured[1]
+            self.assertTrue(chat_url.endswith("/salon/chat"))
+            self.assertEqual(chat_to, 120)
+            self.assertEqual(chat_body["message"], "我也极喜欢柳垂江上影一句")
+            self.assertIn("清丽婉约", chat_body["tag_weights"])
+
+            with patch("urllib.request.urlopen", side_effect=TimeoutError("timed out")):
+                res_err = client.post(
+                    "/api/poetry/salon/chat",
+                    headers=headers,
+                    json={"poem_id": "poem_01", "mode": "chat", "message": "还在吗"}
+                )
+                self.assertEqual(res_err.status_code, 502)
+                err_data = res_err.get_json()
+                self.assertEqual(err_data["status"], "error")
+                self.assertEqual(err_data["message"], "诗斋茶炉暂未生火，请稍后再试")
+
+    def test_salon_chat_async_flag_and_thread_job_id_passthrough(self):
+        """async=True 时转发 async=True 且 /salon/thread 透传 job_id 与 pending 状态字段"""
+        captured = []
+
+        class _FakeResp:
+            def __init__(self, payload):
+                self._raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+
+            def read(self):
+                return self._raw
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def fake_urlopen(req, timeout=None):
+            if req.get_method() == "POST":
+                body = json.loads(req.data.decode("utf-8"))
+                captured.append(("POST", req.full_url, timeout, body))
+                return _FakeResp({
+                    "status": "accepted",
+                    "pending": True,
+                    "job_id": "job_async_99",
+                    "poem_id": body["poem"]["id"],
+                    "messages": [{"role": "user", "content": body.get("message", "")}] if body.get("message") else [],
+                    "memory_count": 4,
+                })
+            captured.append(("GET", req.full_url, timeout, None))
+            return _FakeResp({
+                "status": "success",
+                "poem_id": "poem_01",
+                "messages": [{"role": "assistant", "content": "夜茶已成"}],
+                "memory_count": 4,
+                "pending": False,
+                "job_id": "job_async_99",
+                "job_status": "done",
+                "error_message": "",
+            })
+
+        with self.app.test_client() as client:
+            self._login_admin(client, csrf_token="salon_async_csrf")
+            headers = {"X-CSRF-Token": "salon_async_csrf"}
+
+            with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+                res_chat = client.post(
+                    "/api/poetry/salon/chat",
+                    headers=headers,
+                    json={"poem_id": "poem_01", "mode": "chat", "message": "细品这句", "async": True},
+                )
+                self.assertEqual(res_chat.status_code, 200)
+                chat_data = res_chat.get_json()
+                self.assertEqual(chat_data["status"], "accepted")
+                self.assertTrue(chat_data["pending"])
+                self.assertEqual(chat_data["job_id"], "job_async_99")
+
+                res_open = client.post(
+                    "/api/poetry/salon/chat",
+                    headers=headers,
+                    json={"poem_id": "poem_01", "mode": "opening", "async": True},
+                )
+                self.assertEqual(res_open.status_code, 200)
+                self.assertTrue(res_open.get_json()["pending"])
+
+                res_sync = client.post(
+                    "/api/poetry/salon/chat",
+                    headers=headers,
+                    json={"poem_id": "poem_01", "mode": "chat", "message": "同步请求"},
+                )
+                self.assertEqual(res_sync.status_code, 200)
+
+                res_thread = client.get("/api/poetry/salon/thread?poem_id=poem_01&job_id=job_async_99")
+                self.assertEqual(res_thread.status_code, 200)
+                thread_data = res_thread.get_json()
+                self.assertFalse(thread_data["pending"])
+                self.assertEqual(thread_data["job_id"], "job_async_99")
+                self.assertEqual(thread_data["job_status"], "done")
+                self.assertEqual(thread_data["error_message"], "")
+
+        self.assertEqual(captured[0][2], 120)
+        self.assertTrue(captured[0][3].get("async"))
+        self.assertTrue(captured[1][3].get("async"))
+        self.assertNotIn("async", captured[2][3])
+        self.assertIn("job_id=job_async_99", captured[3][1])
+
     def test_get_api_poetry_dataset_returns_json(self):
-        """GET /api/poetry/dataset 返回 200 与 40 首数据"""
+        """GET /api/poetry/dataset 返回 200 与 365 首数据"""
         with self.app.test_client() as client:
             res = client.get("/api/poetry/dataset")
             self.assertEqual(res.status_code, 200)
             data = res.get_json()
             self.assertEqual(data["status"], "success")
-            self.assertEqual(data["total"], 40)
-            self.assertEqual(len(data["poems"]), 40)
+            self.assertEqual(data["total"], 365)
+            self.assertEqual(len(data["poems"]), 365)
             self.assertIn("tags", data)
 
     def test_get_api_poetry_user_preferences_returns_json(self):
@@ -596,7 +881,7 @@ class TestPoetryFlaskRoutes(unittest.TestCase):
             self.assertEqual(res.status_code, 404)
 
     def test_post_poetry_interaction_route(self):
-        """POST /api/poetry/interaction 正确记录翻卡流水"""
+        """POST /api/poetry/interaction 正确记录翻卡流水且支持 dwell 有效停留、参数校验与访客隔离"""
         with self.app.test_client() as client:
             res = client.post(
                 "/api/poetry/interaction",
@@ -606,6 +891,48 @@ class TestPoetryFlaskRoutes(unittest.TestCase):
             data = res.get_json()
             self.assertTrue(data["recorded"])
             self.assertEqual(data["action"], "flip")
+            self.assertFalse(data["counted_as_seen"])
+            self.assertEqual(data["seen_counts"], {})
+
+            # 有效停留 action="dwell" 正常落盘并计数
+            res_dwell = client.post(
+                "/api/poetry/interaction",
+                json={
+                    "poem_id": "poem_01",
+                    "action": "dwell",
+                    "details": {"dwell_seconds": 5, "source": "poetry_hall"}
+                }
+            )
+            self.assertEqual(res_dwell.status_code, 200)
+            dwell_data = res_dwell.get_json()
+            self.assertTrue(dwell_data["persisted"])
+            self.assertTrue(dwell_data["counted_as_seen"])
+            self.assertFalse(dwell_data["already_counted_today"])
+            self.assertEqual(dwell_data["seen_counts"], {"poem_01": 1})
+
+            # 非法 details 类型返回 400
+            res_bad_details = client.post(
+                "/api/poetry/interaction",
+                json={"poem_id": "poem_01", "action": "dwell", "details": ["invalid"]}
+            )
+            self.assertEqual(res_bad_details.status_code, 400)
+
+        # 未登录且关闭匿名写入时返回 guest_local 不落盘
+        self.app.config["POETRY_ALLOW_ANONYMOUS_WRITE"] = False
+        with self.app.test_client() as guest_client:
+            res_guest = guest_client.post(
+                "/api/poetry/interaction",
+                json={
+                    "poem_id": "poem_02",
+                    "action": "dwell",
+                    "details": {"dwell_seconds": 6, "source": "poetry_hall"}
+                }
+            )
+            self.assertEqual(res_guest.status_code, 200)
+            guest_data = res_guest.get_json()
+            self.assertEqual(guest_data["status"], "guest_local")
+            self.assertFalse(guest_data["persisted"])
+            self.assertNotIn("poem_02", self.test_manager.get_user_preferences()["seen_counts"])
 
     def test_post_poetry_interaction_invalid_action_returns_400(self):
         """POST /api/poetry/interaction action 不合法返回 400"""
@@ -969,7 +1296,7 @@ class TestPoetryTemplateAndIntegration(unittest.TestCase):
         self.temp_dir.cleanup()
 
     def test_daily_poem_selection_stability(self):
-        """测试 get_daily_poem 函数稳定输出且数据完整"""
+        """测试 get_daily_poem 同日稳定性、多种日期参数一致与连续有效停留后不重复推进"""
         daily_1 = get_daily_poem()
         daily_2 = get_daily_poem()
         self.assertIsNotNone(daily_1)
@@ -980,8 +1307,39 @@ class TestPoetryTemplateAndIntegration(unittest.TestCase):
         self.assertIn("highlight", daily_1)
         self.assertIn("tags", daily_1)
 
+        # date / datetime / YYYY-MM-DD 三种格式一致
+        d_obj = date(2026, 11, 13)
+        dt_obj = datetime(2026, 11, 13, 20, 30, 0)
+        self.assertEqual(
+            self.test_manager.get_daily_poem(d_obj)["id"],
+            self.test_manager.get_daily_poem(dt_obj)["id"],
+        )
+        self.assertEqual(
+            self.test_manager.get_daily_poem(d_obj)["id"],
+            self.test_manager.get_daily_poem("2026-11-13")["id"],
+        )
+
+        # 每天在诗斋停留满 5 秒时，连续 365 天 100% 零重复遍历全词库
+        start = date(2026, 1, 1)
+        drawn_ids = []
+        for i in range(365):
+            cur_day = start + timedelta(days=i)
+            p = self.test_manager.get_daily_poem(cur_day)
+            self.assertNotIn(p["id"], drawn_ids)
+            drawn_ids.append(p["id"])
+            self.test_manager.record_interaction(
+                p["id"],
+                "dwell",
+                details={"dwell_seconds": 5, "source": "poetry_hall"},
+                target_date=cur_day,
+            )
+        self.assertEqual(len(set(drawn_ids)), 365, "连续 365 天有效停留后每日一诗必须 100% 零重复")
+
     def test_poetry_hall_route_returns_200_and_renders_full_ui(self):
-        """测试 /poetry 诗斋大厅正常渲染全套 UI 与核心组件"""
+        """测试管理员访问 /poetry 诗斋大厅正常渲染无筛选栏、无换一阕、含静态题签与夜话小窗"""
+        with self.client.session_transaction() as sess:
+            sess[ADMIN_SESSION_KEY] = True
+
         response = self.client.get("/poetry")
         self.assertEqual(response.status_code, 200)
         html = response.get_data(as_text=True)
@@ -993,21 +1351,32 @@ class TestPoetryTemplateAndIntegration(unittest.TestCase):
         self.assertIn("poetry.js", html)
         self.assertIn('name="csrf-token"', html)
 
-        # 校验四维正交标签切换按钮
-        self.assertIn('data-dim-toggle="dynasty"', html)
-        self.assertIn('data-dim-toggle="style"', html)
-        self.assertIn('data-dim-toggle="mood"', html)
-        self.assertIn('data-dim-toggle="theme"', html)
+        # 已移除筛选栏与换一阕按钮
+        self.assertNotIn("poetry-filter-bar", html)
+        self.assertNotIn("data-dim-toggle", html)
+        self.assertNotIn("btnFilterAll", html)
+        self.assertNotIn("btnSwitchPoem", html)
 
-        # 校验核心卡片与舞台
+        # 保留静态意境标签与核心舞台
+        self.assertIn("poetry-mini-tag is-static", html)
         self.assertIn("immersiveCardInner", html)
         self.assertIn("stageQuoteLines", html)
         self.assertIn("stageBackVerses", html)
 
-        # 校验操作栏
-        self.assertIn("btnSwitchPoem", html)
+        # 校验舞台双键操作栏
         self.assertIn("btnImmLike", html)
         self.assertIn("btnFlipCard", html)
+
+        # 校验宣纸茶案风「诗斋夜话」小窗
+        self.assertIn("poetrySalonPanel", html)
+        self.assertIn("Evening Salon", html)
+        self.assertIn("诗斋夜话", html)
+        self.assertIn("salonMessagesList", html)
+        self.assertIn("salonMemoryCount", html)
+        self.assertIn("btnSalonAskOpening", html)
+        self.assertIn("salonInput", html)
+        self.assertIn("btnSalonSend", html)
+        self.assertIn("btnBackToTodayPoem", html)
 
         # 校验私藏册页与切换标签
         self.assertIn("私藏册页", html)
@@ -1019,8 +1388,8 @@ class TestPoetryTemplateAndIntegration(unittest.TestCase):
         self.assertIn("excerptPopover", html)
         self.assertIn("btnPopoverExcerptLike", html)
 
-    def test_index_page_includes_sidebar_poetry_card(self):
-        """测试首页侧边栏成功嵌入每日诗词便笺卡"""
+    def test_index_page_includes_sidebar_poetry_card_and_hides_hall_link_for_guest(self):
+        """测试未登录首页侧边栏展示今日诗笺，不含换一阕与入诗斋入口"""
         fake_blogs = [
             {
                 "title": "测试文章",
@@ -1050,10 +1419,15 @@ class TestPoetryTemplateAndIntegration(unittest.TestCase):
         self.assertIn("sidebarFlipBtn", html)
         self.assertIn("poetry.css", html)
         self.assertIn("poetry.js", html)
-        self.assertIn("入诗斋", html)
 
-    def test_site_header_contains_poetry_nav_link(self):
-        """测试首页侧栏便笺卡包含直达诗斋大厅的链接"""
+        # 未登录访客看不到换一阕与入诗斋入口
+        self.assertNotIn("sidebarSwitchBtn", html)
+        self.assertNotIn("sidebarEnterHallLink", html)
+        self.assertNotIn("入诗斋", html)
+        self.assertNotIn('onclick="navigateToPoetry()"', html)
+
+    def test_site_header_and_sidebar_show_poetry_entry_when_authenticated(self):
+        """测试已登录管理员首页侧边栏含入诗斋链接，且书签菜单含诗斋入口"""
         fake_blogs = [
             {
                 "title": "测试文章",
@@ -1065,14 +1439,20 @@ class TestPoetryTemplateAndIntegration(unittest.TestCase):
                 "category": "随笔"
             }
         ]
+        with self.client.session_transaction() as sess:
+            sess[ADMIN_SESSION_KEY] = True
+
         with patch("app.routes.dbHelper.get_recent_blogs", return_value=fake_blogs), \
              patch("app.routes.dbHelper.get_all_categories", return_value=[{"name": "随笔", "num": 1}]), \
              patch("app.routes.dbHelper.get_all_date", return_value=[{"year": "2026", "month": "11", "num": 1}]):
             response = self.client.get("/")
         self.assertEqual(response.status_code, 200)
         html = response.get_data(as_text=True)
+        self.assertIn("sidebarEnterHallLink", html)
         self.assertIn("/poetry", html)
         self.assertIn("入诗斋", html)
+        self.assertIn('onclick="navigateToPoetry()">诗斋</button>', html)
+        self.assertNotIn("sidebarSwitchBtn", html)
 
     def test_csrf_token_propagation_in_poetry_post_requests(self):
         """测试诗词点赞与词句圈点 API 严格执行 CSRF 校验"""
@@ -1128,6 +1508,1432 @@ class TestPoetryTemplateAndIntegration(unittest.TestCase):
 
             pref_res = client.get("/api/poetry/preferences")
             self.assertEqual(pref_res.get_json().get("liked_poem_ids"), [])
+
+
+
+
+class TestSeenDeduplicationAndDecay(unittest.TestCase):
+    """维度 9：换一阕已读防重（未读优先）与二周目滑窗避重/频次指数降权测试"""
+
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.test_user_data_path = Path(self.temp_dir.name) / "poetry_user_data.json"
+        self.manager = PoetryManager(
+            poems_path=str(REAL_POEMS_PATH),
+            user_data_path=str(self.test_user_data_path)
+        )
+
+    def tearDown(self):
+        self.temp_dir.cleanup()
+
+    def test_empty_user_data_and_preferences_include_seen_fields(self):
+        """空数据与 get_user_preferences 均默认包含 seen_counts、recent_seen_ids、seen_dates 与 daily_selection"""
+        prefs = self.manager.get_user_preferences()
+        self.assertEqual(prefs["seen_counts"], {})
+        self.assertEqual(prefs["recent_seen_ids"], [])
+        self.assertEqual(prefs["seen_dates"], {})
+        self.assertIsNone(prefs["daily_selection"])
+        loaded = load_user_data(str(self.test_user_data_path))
+        self.assertEqual(loaded["seen_counts"], {})
+        self.assertEqual(loaded["recent_seen_ids"], [])
+        self.assertEqual(loaded["seen_dates"], {})
+        self.assertIsNone(loaded["daily_selection"])
+
+    def test_legacy_migration_from_interaction_history(self):
+        """旧版用户数据缺失 seen_counts 时仅迁移有效停留事件，已有 seen_counts（含 14 条线上数据或空字典）原样保留"""
+        legacy_without_seen = {
+            "version": 1,
+            "liked_poem_ids": ["poem_01"],
+            "liked_excerpts": [],
+            "tag_weights": {"清丽婉约": 2.0},
+            "interaction_history": [
+                {"id": "1", "poem_id": "poem_01", "action": "view", "timestamp": "2026-11-12T00:00:00Z"},
+                {"id": "2", "poem_id": "poem_02", "action": "switch", "timestamp": "2026-11-12T00:01:00Z"},
+                {"id": "3", "poem_id": "poem_01", "action": "flip", "timestamp": "2026-11-12T00:02:00Z"},
+                {"id": "4", "poem_id": "poem_03", "action": "like", "timestamp": "2026-11-12T00:03:00Z"},
+                {"id": "5", "poem_id": "poem_04", "action": "dwell", "details": {"dwell_seconds": 3, "source": "poetry_hall"}, "timestamp": "2026-11-12T00:04:00Z"},
+                {"id": "6", "poem_id": "poem_05", "action": "dwell", "details": {"dwell_seconds": 6, "source": "poetry_hall"}, "timestamp": "2026-11-12T00:05:00Z"},
+                {"id": "7", "poem_id": "poem_06", "action": "view", "details": {"dwell_seconds": 5, "source": "poetry_hall"}, "timestamp": "2026-11-12T00:06:00Z"},
+            ],
+        }
+        save_user_data(legacy_without_seen, user_data_path=str(self.test_user_data_path))
+        loaded = load_user_data(str(self.test_user_data_path))
+        self.assertEqual(loaded["seen_counts"], {"poem_05": 1, "poem_06": 1})
+        self.assertEqual(loaded["recent_seen_ids"], ["poem_05", "poem_06"])
+        self.assertNotIn("poem_01", loaded["seen_counts"])
+        self.assertNotIn("poem_02", loaded["seen_counts"])
+        self.assertNotIn("poem_04", loaded["seen_counts"])
+
+        # 已有 14 条线上 seen_counts 时完整保留，不得误清空或二次迁移
+        existing_14 = {f"poem_{i:02d}": 1 for i in range(1, 15)}
+        with_existing = {
+            "version": 1,
+            "liked_poem_ids": [],
+            "liked_excerpts": [],
+            "tag_weights": {},
+            "seen_counts": dict(existing_14),
+            "recent_seen_ids": list(existing_14.keys()),
+            "interaction_history": [
+                {"id": "8", "poem_id": "poem_99", "action": "dwell", "details": {"dwell_seconds": 10, "source": "poetry_hall"}}
+            ],
+        }
+        save_user_data(with_existing, user_data_path=str(self.test_user_data_path))
+        loaded_14 = load_user_data(str(self.test_user_data_path))
+        self.assertEqual(loaded_14["seen_counts"], existing_14)
+        self.assertEqual(len(loaded_14["seen_counts"]), 14)
+
+        # 已有空 seen_counts: {} 时也不再触发历史迁移
+        with_empty_key = {
+            "version": 1,
+            "liked_poem_ids": [],
+            "liked_excerpts": [],
+            "tag_weights": {},
+            "seen_counts": {},
+            "recent_seen_ids": [],
+            "interaction_history": [
+                {"id": "9", "poem_id": "poem_05", "action": "dwell", "details": {"dwell_seconds": 10, "source": "poetry_hall"}}
+            ],
+        }
+        save_user_data(with_empty_key, user_data_path=str(self.test_user_data_path))
+        loaded_empty = load_user_data(str(self.test_user_data_path))
+        self.assertEqual(loaded_empty["seen_counts"], {})
+
+    def test_effective_dwell_threshold_and_source_filtering(self):
+        """有效停留门槛与来源校验：不足5秒/非诗斋来源/flip/裸view/switch均不更新seen_counts"""
+        probs_before = self.manager.compute_recommendation_probabilities()
+
+        # 1. dwell_seconds=4 (<5s) 不降权
+        res_short = self.manager.record_interaction(
+            "poem_01", "dwell", details={"dwell_seconds": 4, "source": "poetry_hall"}
+        )
+        self.assertFalse(res_short["counted_as_seen"])
+        self.assertFalse(res_short["already_counted_today"])
+        self.assertEqual(res_short["seen_counts"], {})
+        self.assertEqual(self.manager.compute_recommendation_probabilities()["poem_01"], probs_before["poem_01"])
+
+        # 2. source="sidebar" 不降权
+        res_sidebar = self.manager.record_interaction(
+            "poem_01", "dwell", details={"dwell_seconds": 5, "source": "sidebar"}
+        )
+        self.assertFalse(res_sidebar["counted_as_seen"])
+        self.assertEqual(res_sidebar["seen_counts"], {})
+
+        # 3. flip / 裸 view / switch 不降权
+        for act in ("flip", "view", "switch"):
+            r = self.manager.record_interaction("poem_01", act)
+            self.assertFalse(r["counted_as_seen"])
+            self.assertEqual(r["seen_counts"], {})
+
+        # 4. dwell_seconds=5 + source="poetry_hall" 有效记已读并立刻在未读优先池置0
+        res_ok = self.manager.record_interaction(
+            "poem_01", "dwell", details={"dwell_seconds": 5, "source": "poetry_hall"}
+        )
+        self.assertTrue(res_ok["counted_as_seen"])
+        self.assertFalse(res_ok["already_counted_today"])
+        self.assertEqual(res_ok["seen_counts"], {"poem_01": 1})
+        self.assertEqual(res_ok["recent_seen_ids"], ["poem_01"])
+        self.assertIn("poem_01", res_ok["seen_dates"])
+        self.assertEqual(self.manager.compute_recommendation_probabilities()["poem_01"], 0.0)
+
+    def test_same_day_idempotent_dedup_and_cross_day_increment(self):
+        """同一自然日内多次有效停留仅记 1 次；跨天后再次停留才继续累加"""
+        d1 = date(2026, 11, 24)
+        d2 = date(2026, 11, 25)
+
+        r1 = self.manager.record_interaction(
+            "poem_01", "dwell", details={"dwell_seconds": 5, "source": "poetry_hall"}, target_date=d1
+        )
+        self.assertTrue(r1["counted_as_seen"])
+        self.assertFalse(r1["already_counted_today"])
+        self.assertEqual(r1["seen_counts"], {"poem_01": 1})
+        self.assertEqual(r1["seen_dates"], {"poem_01": "2026-11-24"})
+
+        # 同一天重复上报，不重复递增
+        r2 = self.manager.record_interaction(
+            "poem_01", "dwell", details={"dwell_seconds": 12, "source": "poetry_hall"}, target_date=d1
+        )
+        self.assertFalse(r2["counted_as_seen"])
+        self.assertTrue(r2["already_counted_today"])
+        self.assertEqual(r2["seen_counts"], {"poem_01": 1})
+
+        # 跨天后再次停留满 5 秒才再 +1
+        r3 = self.manager.record_interaction(
+            "poem_01", "dwell", details={"dwell_seconds": 6, "source": "poetry_hall"}, target_date=d2
+        )
+        self.assertTrue(r3["counted_as_seen"])
+        self.assertFalse(r3["already_counted_today"])
+        self.assertEqual(r3["seen_counts"], {"poem_01": 2})
+        self.assertEqual(r3["seen_dates"], {"poem_01": "2026-11-25"})
+
+    def test_daily_poem_locked_within_same_day_even_after_dwell_or_like(self):
+        """同一天内先获取每日一诗后，无论进诗斋满5秒降权还是点赞改权重，当天均锁定同一首不闪跳"""
+        # 首次无用户文件时，先只读获取
+        p_init = self.manager.get_daily_poem()
+        self.assertIsNotNone(p_init)
+        self.assertFalse(self.test_user_data_path.exists(), "无用户数据文件时只读 get_daily_poem 不应创建脏文件")
+
+        # 进诗斋满 5 秒将该诗降权 -> record_interaction 会先基于修改前状态锁定当天 daily_selection
+        self.manager.record_interaction(
+            p_init["id"], "dwell", details={"dwell_seconds": 5, "source": "poetry_hall"}
+        )
+        p_after_dwell = self.manager.get_daily_poem()
+        self.assertEqual(p_after_dwell["id"], p_init["id"], "当天满5秒降权后当天刷新仍需锁定同一首")
+
+        # 点赞其他风格诗改变标签权重 -> 当天依然锁定同一首
+        other_poem = next(
+            p for p in self.manager.get_all_poems()
+            if p["id"] != p_init["id"] and p["tags"]["style"] != p_init["tags"]["style"]
+        )
+        self.manager.record_poem_like(other_poem["id"], "like")
+        p_after_like = self.manager.get_daily_poem()
+        self.assertEqual(p_after_like["id"], p_init["id"], "当天点赞改变权重后今日一诗依然锁定不变")
+
+        prefs = self.manager.get_user_preferences()
+        self.assertIsInstance(prefs["daily_selection"], dict)
+        self.assertEqual(prefs["daily_selection"]["poem_id"], p_init["id"])
+
+    def test_daily_poem_core_scenario_unvisited_retains_weight_visited_5s_decays(self):
+        """核心场景：Day1 未看/不足5秒不降权；Day2 换新诗并看满5秒后，Day3+ 持续不再抽到已降权诗"""
+        day1 = date(2026, 11, 24)
+        day2 = date(2026, 11, 25)
+
+        # Day 1：选出 poem_A，用户只停留 3 秒（未入有效已阅）
+        with patch.object(self.manager, "_resolve_target_date", side_effect=lambda td=None: day1 if td is None else PoetryManager._resolve_target_date(td)):
+            # 预先建立空用户文件以模拟线上已有持久化文件锁定
+            save_user_data(
+                self.manager.get_user_preferences() if False else {
+                    "version": 1, "liked_poem_ids": [], "liked_excerpts": [],
+                    "tag_weights": {}, "interaction_history": [],
+                    "seen_counts": {}, "recent_seen_ids": [],
+                    "seen_dates": {}, "daily_selection": None
+                },
+                user_data_path=str(self.test_user_data_path),
+            )
+            poem_a = self.manager.get_daily_poem()
+            self.manager.record_interaction(
+                poem_a["id"], "dwell", details={"dwell_seconds": 3, "source": "poetry_hall"}, target_date=day1
+            )
+            prefs_day1 = self.manager.get_user_preferences()
+            self.assertNotIn(poem_a["id"], prefs_day1["seen_counts"])
+            probs_day1 = self.manager.compute_recommendation_probabilities()
+            self.assertGreater(probs_day1[poem_a["id"]], 0.0, "未满5秒时 poem_A 权重分毫不减")
+
+        # Day 2：跨天必定换新诗 poem_B != poem_A，且 poem_A 在未读池保持原权重
+        with patch.object(self.manager, "_resolve_target_date", side_effect=lambda td=None: day2 if td is None else PoetryManager._resolve_target_date(td)):
+            poem_b = self.manager.get_daily_poem()
+            self.assertNotEqual(poem_b["id"], poem_a["id"])
+            probs_before_dwell = self.manager.compute_recommendation_probabilities()
+            self.assertGreater(probs_before_dwell[poem_a["id"]], 0.0)
+
+            # Day 2 进诗斋对 poem_B 停留满 5 秒
+            self.manager.record_interaction(
+                poem_b["id"], "dwell", details={"dwell_seconds": 5, "source": "poetry_hall"}, target_date=day2
+            )
+            prefs_day2 = self.manager.get_user_preferences()
+            self.assertEqual(prefs_day2["seen_counts"].get(poem_b["id"]), 1)
+
+        # Day 3 及之后多天连续推进都不会再抽到已降权的 poem_B
+        for offset in range(1, 40):
+            future_d = day2 + timedelta(days=offset)
+            future_poem = self.manager.get_daily_poem(future_d)
+            self.assertNotEqual(future_poem["id"], poem_b["id"], f"Day+{offset} 不应再抽到已满5秒降权的 poem_B")
+
+    def test_daily_poem_preference_convergence_with_unseen_pool(self):
+        """偏好收敛与未读结合：点赞清丽婉约风格后，跨天每日一诗明显偏向同风格的其他未读诗"""
+        # 点赞多首清丽婉约诗词
+        self.manager.record_poem_like("poem_01", "like")
+        self.manager.record_poem_like("poem_02", "like")
+        self.manager.record_poem_like("poem_05", "like")
+        # 把这三首标记为已有效阅读，观察未读池中其他清丽婉约诗词的每日一诗命中率
+        for pid in ("poem_01", "poem_02", "poem_05"):
+            self.manager.record_interaction(
+                pid, "dwell", details={"dwell_seconds": 6, "source": "poetry_hall"}
+            )
+
+        all_poems = self.manager.get_all_poems()
+        qingli_unseen_count = sum(
+            1 for p in all_poems
+            if p["id"] not in ("poem_01", "poem_02", "poem_05") and p["tags"]["style"] == "清丽婉约"
+        )
+        baseline_ratio = qingli_unseen_count / (len(all_poems) - 3)
+
+        hits = 0
+        start = date(2027, 1, 1)
+        samples = 60
+        for i in range(samples):
+            p = self.manager.get_daily_poem(start + timedelta(days=i))
+            self.assertNotIn(p["id"], ("poem_01", "poem_02", "poem_05"))
+            if p["tags"]["style"] == "清丽婉约":
+                hits += 1
+
+        self.assertGreater(hits / samples, baseline_ratio * 2.0, "每日一诗应显著向偏好风格的未读池聚拢")
+
+    def test_record_interaction_updates_seen_counts_lru_and_200_cap(self):
+        """record_interaction 仅针对有效 dwell 更新频次与 LRU 队列，并限制 200 上限"""
+        res1 = self.manager.record_interaction(
+            "poem_01", "dwell", details={"dwell_seconds": 5, "source": "poetry_hall"}, target_date=date(2026, 11, 20)
+        )
+        self.assertEqual(res1["seen_counts"], {"poem_01": 1})
+        self.assertEqual(res1["recent_seen_ids"], ["poem_01"])
+
+        res2 = self.manager.record_interaction(
+            "poem_02", "dwell", details={"dwell_seconds": 7, "source": "poetry_hall"}, target_date=date(2026, 11, 21)
+        )
+        self.assertEqual(res2["seen_counts"], {"poem_01": 1, "poem_02": 1})
+
+        res3 = self.manager.record_interaction(
+            "poem_01", "dwell", details={"dwell_seconds": 5, "source": "poetry_hall"}, target_date=date(2026, 11, 22)
+        )
+        self.assertEqual(res3["seen_counts"], {"poem_01": 2, "poem_02": 1})
+        self.assertEqual(res3["recent_seen_ids"], ["poem_02", "poem_01"])
+
+        # 非有效停留动作（flip/switch/裸view/filter_tag）均不计入 seen_counts
+        for act in ("filter_tag", "flip", "switch", "view"):
+            res_non = self.manager.record_interaction("poem_03", act)
+            self.assertNotIn("poem_03", res_non["seen_counts"])
+            self.assertEqual(res_non["recent_seen_ids"], ["poem_02", "poem_01"])
+
+        # 验证 recent_seen_ids 超过 200 截断头部
+        for i in range(210):
+            self.manager.record_interaction(
+                f"dummy_{i}", "dwell", details={"dwell_seconds": 5, "source": "poetry_hall"}
+            )
+        prefs = self.manager.get_user_preferences()
+        self.assertEqual(len(prefs["recent_seen_ids"]), 200)
+        self.assertEqual(prefs["recent_seen_ids"][-1], "dummy_209")
+        self.assertEqual(prefs["recent_seen_ids"][0], "dummy_10")
+
+    def test_unseen_first_keeps_all_keys_and_zeroes_seen_poems(self):
+        """存在未读诗词时，有效已读诗词概率为 0.0，键集合完整且未读概率总和为 1.0"""
+        self.manager.record_interaction("poem_01", "dwell", details={"dwell_seconds": 5, "source": "poetry_hall"})
+        self.manager.record_interaction("poem_05", "dwell", details={"dwell_seconds": 6, "source": "poetry_hall"})
+        probs = self.manager.compute_recommendation_probabilities()
+        self.assertEqual(len(probs), 365)
+        self.assertAlmostEqual(sum(probs.values()), 1.0, places=6)
+        self.assertEqual(probs["poem_01"], 0.0)
+        self.assertEqual(probs["poem_05"], 0.0)
+        for pid, prob in probs.items():
+            if pid not in ("poem_01", "poem_05"):
+                self.assertGreater(prob, 0.0)
+
+    def test_50_consecutive_draws_zero_repeats_round1_and_window_decay_round2(self):
+        """连续抽卡 375 次：前 365 首 100% 不重复遍历全池；第 366-375 次避开近期滑窗并按频次降权"""
+        all_poems = self.manager.get_all_poems()
+        self.assertEqual(len(all_poems), 365)
+
+        start = date(2026, 1, 1)
+        current = all_poems[0]
+        self.manager.record_interaction(
+            current["id"], "dwell", details={"dwell_seconds": 5, "source": "poetry_hall"}, target_date=start
+        )
+        drawn_ids = [current["id"]]
+
+        for step in range(374):
+            prefs_before = self.manager.get_user_preferences()
+            recent_before = prefs_before["recent_seen_ids"]
+
+            nxt = self.manager.pick_next_poem(excluded_ids=[current["id"]])
+            self.assertIsNotNone(nxt)
+            self.assertNotEqual(nxt["id"], current["id"])
+
+            if len(drawn_ids) >= 365:
+                candidates_in_pool = [p["id"] for p in all_poems if p["id"] != current["id"]]
+                recent_in_pool = [pid for pid in recent_before if pid in set(candidates_in_pool)]
+                k = min(len(recent_in_pool), (len(candidates_in_pool) - 1) // 2)
+                forbidden_window = set(recent_in_pool[-k:]) if k > 0 else set()
+                self.assertNotIn(
+                    nxt["id"],
+                    forbidden_window,
+                    f"第 {len(drawn_ids) + 1} 次抽卡命中近期避重滑窗 {forbidden_window}"
+                )
+
+            self.manager.record_interaction(
+                nxt["id"],
+                "dwell",
+                details={"dwell_seconds": 5, "source": "poetry_hall"},
+                target_date=start + timedelta(days=step + 1),
+            )
+            current = nxt
+            drawn_ids.append(nxt["id"])
+
+        self.assertEqual(len(drawn_ids), 375)
+        self.assertEqual(len(set(drawn_ids[:365])), 365, "前 365 首必须 100% 不重复遍历完整词池")
+
+    def test_round2_frequency_exponential_decay_favors_liked_and_lower_seen(self):
+        """二周目频次指数降权：已喜欢词 (0.55^c) 衰减慢于普通词 (0.25^c)，且高次数显著降权"""
+        all_poems = self.manager.get_all_poems()
+        # 构造全池均已浏览过的状态
+        seen_counts = {p["id"]: 1 for p in all_poems}
+        seen_counts["poem_04"] = 3  # 普通词看过 3 次
+        # 让 poem_01 (liked) 和 poem_02 (unliked) 均处于滑窗外且同为 seen=2
+        self.manager.record_poem_like("poem_01", "like")
+        seen_counts["poem_01"] = 2
+        seen_counts["poem_02"] = 2
+        # recent_seen_ids 把 poem_01, poem_02, poem_04 放在最旧头部，确保不在末尾 K 滑窗内
+        recent_ids = ["poem_01", "poem_02", "poem_04"] + [
+            p["id"] for p in all_poems if p["id"] not in ("poem_01", "poem_02", "poem_04")
+        ]
+
+        probs = self.manager.compute_recommendation_probabilities(
+            seen_counts=seen_counts,
+            recent_seen_ids=recent_ids
+        )
+        self.assertAlmostEqual(sum(probs.values()), 1.0, places=6)
+        # 滑窗末尾 K = (len(all_poems)-1)//2 首概率为 0.0
+        k_win = (len(all_poems) - 1) // 2
+        for pid in recent_ids[-k_win:]:
+            self.assertEqual(probs[pid], 0.0)
+        # poem_04 (seen=3) 的概率显著低于同等非点赞但 seen=1 的词
+        unliked_seen1 = next(
+            p["id"] for p in all_poems
+            if p["id"] not in recent_ids[-k_win:] and p["id"] not in ("poem_01", "poem_02", "poem_04")
+        )
+        self.assertLess(probs["poem_04"], probs[unliked_seen1])
+        # 已点赞 poem_01 (0.55^2) > 未点赞同标签倾向词或衰减比例正确
+        self.assertGreater(probs["poem_01"], probs["poem_02"])
+
+    def test_extreme_seen_count_decay_underflow_protection(self):
+        """极端高浏览次数（如 700 次导致浮点数下溢）仍可安全归一化而不崩溃"""
+        all_poems = self.manager.get_all_poems()
+        seen_counts = {p["id"]: 700 for p in all_poems}
+        recent_ids = [p["id"] for p in all_poems]
+        probs = self.manager.compute_recommendation_probabilities(
+            seen_counts=seen_counts,
+            recent_seen_ids=recent_ids
+        )
+        self.assertEqual(len(probs), 365)
+        self.assertAlmostEqual(sum(probs.values()), 1.0, places=5)
+
+    def test_frontend_js_pick_next_poem_50_draws_and_client_sync(self):
+        """调用 Node.js 真实执行 static/js/poetry.js，验证 50 连抽与双轨本地缓存合并同步"""
+        node_bin = "/root/.nvm/versions/node/v24.12.0/bin/node"
+        if not os.path.exists(node_bin):
+            node_bin = shutil.which("node")
+        if not node_bin:
+            self.skipTest("Node.js 不可用")
+
+        js_path = PROJECT_ROOT / "static" / "js" / "poetry.js"
+        script = f"""
+const assert = require("assert");
+const fs = require("fs");
+
+// Mock minimal localStorage + fetch
+const store = {{}};
+global.localStorage = {{
+  getItem: (k) => (Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null),
+  setItem: (k, v) => {{ store[k] = String(v); }},
+}};
+
+const poems = JSON.parse(fs.readFileSync({json.dumps(str(REAL_POEMS_PATH))}, "utf8")).poems;
+const engine = require({json.dumps(str(js_path))});
+const {{ pickNextPoem, PoetryDataClient }} = engine;
+
+// 1. 模拟 (poems.length + 10) 连抽（首屏展示 poem_01 + 二周目压测）
+let seenCounts = {{}};
+let recentSeenIds = [];
+const likedPoemIds = new Set(["poem_01"]);
+let current = poems[0];
+
+function markLocal(id) {{
+  seenCounts[id] = (seenCounts[id] || 0) + 1;
+  recentSeenIds = recentSeenIds.filter(x => x !== id).concat([id]);
+}}
+
+markLocal(current.id);
+const history = [current.id];
+
+for (let i = 0; i < poems.length + 9; i++) {{
+  const candidates = poems.filter(p => p.id !== current.id);
+  const allSeen = candidates.every(p => (seenCounts[p.id] || 0) > 0);
+  let forbidden = new Set();
+  if (allSeen) {{
+    const candidateSet = new Set(candidates.map(p => p.id));
+    const recentInPool = recentSeenIds.filter(id => candidateSet.has(id));
+    const k = Math.min(recentInPool.length, Math.floor((candidates.length - 1) / 2));
+    forbidden = new Set(recentInPool.slice(-k));
+  }}
+
+  const next = pickNextPoem(poems, current.id, {{ "清丽婉约": 4.0 }}, {{
+    seenCounts,
+    recentSeenIds,
+    likedPoemIds
+  }});
+  assert.ok(next && next.id, "must pick a poem");
+  assert.notStrictEqual(next.id, current.id, "must not repeat current poem");
+  if (!allSeen) {{
+    assert.ok(!(seenCounts[next.id] > 0), "round 1 must never pick seen poem: " + next.id);
+  }} else {{
+    assert.ok(!forbidden.has(next.id), "round 2 must avoid recent window: " + next.id);
+  }}
+  markLocal(next.id);
+  current = next;
+  history.push(next.id);
+}}
+
+assert.strictEqual(new Set(history.slice(0, poems.length)).size, poems.length, "first round poems must be 100% unique");
+
+// 2. 验证二周目频次指数降权统计显著性（相同得分两词：seen=1 vs seen=4）
+const pairPool = [
+  {{ id: "p_curr", tags: {{}} }},
+  {{ id: "p_low", tags: {{}} }},
+  {{ id: "p_high", tags: {{}} }},
+];
+let lowHits = 0;
+let highHits = 0;
+for (let t = 0; t < 2000; t++) {{
+  const res = pickNextPoem(pairPool, "p_curr", {{}}, {{
+    seenCounts: {{ p_curr: 1, p_low: 1, p_high: 4 }},
+    recentSeenIds: ["p_low", "p_high", "p_curr"], // k = floor((2-1)/2) = 0
+    likedPoemIds: []
+  }});
+  if (res.id === "p_low") lowHits++;
+  else if (res.id === "p_high") highHits++;
+}}
+assert.ok(lowHits > highHits * 10, `expected p_low (${{lowHits}}) >> p_high (${{highHits}})`);
+
+// 3. 验证 PoetryDataClient 本地缓存、按天去重、防旧缓存污染与管理员 Math.max 合并同步
+let guestFetchCount = 0;
+const guestClient = new PoetryDataClient(false);
+guestClient._fetch = async () => {{
+  guestFetchCount += 1;
+  return {{ ok: true, json: async () => ({{}}) }};
+}};
+assert.deepStrictEqual(guestClient.getLocalPreferences().seen_counts, {{}});
+assert.deepStrictEqual(guestClient.getLocalPreferences().recent_seen_ids, []);
+assert.strictEqual(guestClient.recordEffectiveDwell("poem_10", 4), null, "<5s must not persist");
+const g1 = guestClient.recordEffectiveDwell("poem_10", 5);
+assert.strictEqual(g1.seen_counts.poem_10, 1);
+assert.strictEqual(g1.counted_as_seen, true);
+const g2 = guestClient.recordEffectiveDwell("poem_10", 8);
+assert.strictEqual(g2.seen_counts.poem_10, 1, "guest same-day dwell must dedup");
+assert.strictEqual(g2.already_counted_today, true);
+assert.strictEqual(guestFetchCount, 0, "guest mode must never call /api/poetry/interaction");
+
+// 清空 guest localStorage 后验证管理员态与防旧缓存污染
+delete store["silver_blog_poetry_guest_v2"];
+store["silver_blog_poetry_guest_v2"] = JSON.stringify({{
+  seen_counts: {{ poem_88: 9 }},
+  recent_seen_ids: ["poem_88"]
+}});
+
+const posted = [];
+const adminClient = new PoetryDataClient(true);
+adminClient._fetch = async (url, opts) => {{
+  if (url.endsWith("/interaction")) {{
+    posted.push(JSON.parse(opts.body));
+    return {{ ok: true, json: async () => ({{ status: "success" }}) }};
+  }}
+  if (url.endsWith("/preferences")) {{
+    return {{
+      ok: true,
+      json: async () => ({{
+        status: "success",
+        liked_poem_ids: [],
+        liked_excerpts: [],
+        tag_weights: {{}},
+        seen_counts: {{ poem_01: 3, poem_02: 1 }},
+        recent_seen_ids: ["poem_02", "poem_01"],
+        seen_dates: {{ poem_01: "2026-11-24", poem_02: "2026-11-23" }}
+      }})
+    }};
+  }}
+  throw new Error("unexpected url: " + url);
+}};
+
+assert.strictEqual(adminClient.recordEffectiveDwell("poem_01", 4.9), null);
+assert.strictEqual(posted.length, 0);
+
+// 本地通过有效停留记录 poem_01 与 poem_09
+adminClient.recordEffectiveDwell("poem_01", 5);
+adminClient.recordEffectiveDwell("poem_09", 6);
+assert.strictEqual(posted.length, 2);
+assert.strictEqual(posted[0].action, "dwell");
+assert.deepStrictEqual(posted[0].details, {{ dwell_seconds: 5, source: "poetry_hall" }});
+assert.strictEqual(posted[1].action, "dwell");
+assert.deepStrictEqual(posted[1].details, {{ dwell_seconds: 6, source: "poetry_hall" }});
+
+(async () => {{
+  const merged = await adminClient.getPreferences();
+  assert.strictEqual(merged.seen_counts.poem_01, 3, "should take Math.max(server=3, local=1)");
+  assert.strictEqual(merged.seen_counts.poem_02, 1);
+  assert.strictEqual(merged.seen_counts.poem_09, 1, "should keep valid local dwell");
+  assert.strictEqual(merged.seen_counts.poem_88, undefined, "legacy local entry without seen_dates must not pollute");
+  assert.strictEqual(merged.recent_seen_ids[merged.recent_seen_ids.length - 1], "poem_09");
+  console.log("JS_VERIFICATION_OK", JSON.stringify({{
+    firstRoundUnique: new Set(history.slice(0, poems.length)).size,
+    totalDraws: history.length,
+    lowHits,
+    highHits
+  }}));
+}})();
+"""
+        proc = subprocess.run(
+            [node_bin, "-e", script],
+            capture_output=True,
+            text=True,
+            timeout=15
+        )
+        self.assertEqual(proc.returncode, 0, f"Node test failed:\nSTDOUT: {proc.stdout}\nSTDERR: {proc.stderr}")
+        self.assertIn("JS_VERIFICATION_OK", proc.stdout)
+
+    def test_frontend_js_sidebar_never_marks_seen_and_dwell_tracker_lifecycle(self):
+        """调用 Node.js 验证 SidebarPoetryCard 绝不记已读，且 PoemDwellTracker 精确执行 5s 累计与后台暂停"""
+        node_bin = "/root/.nvm/versions/node/v24.12.0/bin/node"
+        if not os.path.exists(node_bin):
+            node_bin = shutil.which("node")
+        if not node_bin:
+            self.skipTest("Node.js 不可用")
+
+        js_path = PROJECT_ROOT / "static" / "js" / "poetry.js"
+        script = f"""
+const assert = require("assert");
+const store = {{}};
+global.localStorage = {{
+  getItem: (k) => (Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null),
+  setItem: (k, v) => {{ store[k] = String(v); }},
+}};
+global.window = {{
+  getSelection: () => null,
+  addEventListener: () => {{}},
+  removeEventListener: () => {{}},
+}};
+
+const engine = require({json.dumps(str(js_path))});
+const {{ SidebarPoetryCard, PoemDwellTracker, PoetryDataClient, EFFECTIVE_DWELL_MS }} = engine;
+assert.strictEqual(EFFECTIVE_DWELL_MS, 5000);
+
+// 1. 验证 SidebarPoetryCard 初始化和翻卡绝不触发 recordEffectiveDwell 或写 seen_counts
+function makeDomNode(id) {{
+  return {{
+    id,
+    textContent: "",
+    innerHTML: "",
+    href: "",
+    hidden: false,
+    attrs: {{ "data-poem-id": "poem_01" }},
+    children: [],
+    classList: {{ toggle: () => {{}}, add: () => {{}}, remove: () => {{}} }},
+    setAttribute(k, v) {{ this.attrs[k] = String(v); }},
+    getAttribute(k) {{ return this.attrs[k] || null; }},
+    addEventListener() {{}},
+    appendChild(c) {{ this.children.push(c); }},
+    querySelector() {{ return null; }},
+    querySelectorAll() {{ return []; }},
+  }};
+}}
+const sidebarNodes = {{
+  sidebarCardInner: makeDomNode("sidebarCardInner"),
+  sidebarQuoteLines: makeDomNode("sidebarQuoteLines"),
+  sidebarAuthor: makeDomNode("sidebarAuthor"),
+  sidebarBadge: makeDomNode("sidebarBadge"),
+  sidebarLikeBtn: makeDomNode("sidebarLikeBtn"),
+  sidebarBackLikeBtn: makeDomNode("sidebarBackLikeBtn"),
+  sidebarBackTitle: makeDomNode("sidebarBackTitle"),
+  sidebarBackAuthor: makeDomNode("sidebarBackAuthor"),
+  sidebarPoemFull: makeDomNode("sidebarPoemFull"),
+  sidebarEnterHallLink: makeDomNode("sidebarEnterHallLink"),
+}};
+const sidebarRoot = {{
+  querySelector: (sel) => sidebarNodes[sel.replace(/^#/, "")] || null,
+  querySelectorAll: () => [],
+}};
+global.document = {{
+  visibilityState: "visible",
+  createElement: () => makeDomNode("el"),
+  getElementById: () => makeDomNode("toast"),
+  addEventListener: () => {{}},
+  removeEventListener: () => {{}},
+}};
+
+const sidebarInteractions = [];
+let dwellCalls = 0;
+const mockSidebarApi = {{
+  async getDataset() {{
+    return {{
+      poems: [{{
+        id: "poem_01",
+        title: "临江仙",
+        author: "晏几道",
+        dynasty: "北宋",
+        highlight: "落花人独立，微雨燕双飞。",
+        content: ["落花人独立，微雨燕双飞。"],
+        is_handwritten: true,
+        tags: {{ style: "清丽婉约" }},
+      }}],
+    }};
+  }},
+  async getPreferences() {{
+    return {{ liked_poem_ids: [], tag_weights: {{}}, seen_counts: {{}}, recent_seen_ids: [] }};
+  }},
+  recordEffectiveDwell() {{
+    dwellCalls += 1;
+  }},
+  recordInteraction(poemId, action) {{
+    sidebarInteractions.push({{ poemId, action }});
+  }},
+}};
+
+(async () => {{
+  const card = new SidebarPoetryCard(sidebarRoot, mockSidebarApi);
+  await new Promise(r => setTimeout(r, 20));
+  card.toggleFlip();
+  assert.strictEqual(dwellCalls, 0, "SidebarPoetryCard must never call recordEffectiveDwell");
+  assert.deepStrictEqual(card.seenCounts, {{}});
+  assert.strictEqual(sidebarInteractions.length, 1);
+  assert.strictEqual(sidebarInteractions[0].action, "flip");
+  assert.strictEqual(store["silver_blog_poetry_guest_v2"], undefined, "Sidebar must not write seen_counts to localStorage");
+
+  // 2. 验证 PoemDwellTracker 假时钟精确行为
+  let nowMs = 10000;
+  let visible = true;
+  let nextTimerId = 1;
+  const timers = new Map();
+  const docListeners = {{}};
+  const winListeners = {{}};
+  const mockDoc = {{
+    addEventListener: (ev, fn) => {{ (docListeners[ev] = docListeners[ev] || []).push(fn); }},
+    removeEventListener: (ev, fn) => {{ docListeners[ev] = (docListeners[ev] || []).filter(x => x !== fn); }},
+  }};
+  const mockWin = {{
+    addEventListener: (ev, fn) => {{ (winListeners[ev] = winListeners[ev] || []).push(fn); }},
+    removeEventListener: (ev, fn) => {{ winListeners[ev] = (winListeners[ev] || []).filter(x => x !== fn); }},
+  }};
+
+  function advanceTime(ms) {{
+    nowMs += ms;
+    const due = [];
+    for (const [id, item] of timers.entries()) {{
+      if (item.fireAt <= nowMs) {{
+        due.push([id, item.fn]);
+      }}
+    }}
+    for (const [id, fn] of due) {{
+      timers.delete(id);
+      fn();
+    }}
+  }}
+
+  const events = [];
+  const tracker = new PoemDwellTracker({{
+    thresholdMs: 5000,
+    now: () => nowMs,
+    isVisible: () => visible,
+    setTimer: (fn, delay) => {{
+      const id = nextTimerId++;
+      timers.set(id, {{ fn, fireAt: nowMs + delay }});
+      return id;
+    }},
+    clearTimer: (id) => {{ timers.delete(id); }},
+    doc: mockDoc,
+    win: mockWin,
+    onEffectiveDwell: (poemId, dwellSeconds) => {{
+      events.push({{ poemId, dwellSeconds }});
+    }},
+  }});
+
+  // Case A: 停留 4.9 秒后 flush/切诗 -> 绝不触发
+  tracker.trackPoem("poem_01");
+  advanceTime(4900);
+  assert.strictEqual(tracker.flush(), false);
+  assert.strictEqual(events.length, 0, "4900ms must not report");
+
+  // Case B: 停留 2s -> 切后台暂停 30s -> 回前台停留 2s (累计4s) -> 不触发 -> 再过 1s (累计5s) 精确触发一次
+  tracker.trackPoem("poem_02");
+  advanceTime(2000);
+  visible = false;
+  docListeners.visibilitychange.forEach(fn => fn());
+  advanceTime(30000);
+  assert.strictEqual(events.length, 0, "hidden time must not accumulate");
+
+  visible = true;
+  docListeners.visibilitychange.forEach(fn => fn());
+  advanceTime(2000);
+  assert.strictEqual(events.length, 0, "total 4000ms must not report yet");
+  advanceTime(1000);
+  assert.strictEqual(events.length, 1, "total 5000ms must trigger exactly once");
+  assert.deepStrictEqual(events[0], {{ poemId: "poem_02", dwellSeconds: 5 }});
+
+  // Case C: 同一首诗上报后继续停留与 flush 不会重复触发
+  advanceTime(10000);
+  tracker.flush();
+  assert.strictEqual(events.length, 1);
+
+  // Case D: 切换到第二首诗 poem_03 重置计时，满 5s 独立上报
+  tracker.trackPoem("poem_03");
+  advanceTime(5000);
+  assert.strictEqual(events.length, 2);
+  assert.deepStrictEqual(events[1], {{ poemId: "poem_03", dwellSeconds: 5 }});
+
+  // Case E: 切回本会话已上报的 poem_02 不会重复上报
+  tracker.trackPoem("poem_02");
+  advanceTime(6000);
+  assert.strictEqual(events.length, 2);
+
+  // Case F: 浏览器 setTimeout 提前 1ms (4999ms) 唤醒时，应自动重调度剩余 1ms 并在满 5000ms 准确上报
+  tracker.trackPoem("poem_04");
+  nowMs += 4999;
+  const earlyTimers = Array.from(timers.entries());
+  assert.strictEqual(earlyTimers.length, 1);
+  timers.delete(earlyTimers[0][0]);
+  earlyTimers[0][1].fn();
+  assert.strictEqual(events.length, 2, "4999ms early timer wake must not report yet");
+  assert.strictEqual(timers.size, 1, "must reschedule remaining 1ms timer");
+  advanceTime(1);
+  assert.strictEqual(events.length, 3, "must report immediately after remaining 1ms");
+  assert.deepStrictEqual(events[2], {{ poemId: "poem_04", dwellSeconds: 5 }});
+
+  tracker.destroy();
+  console.log("DWELL_TRACKER_JS_OK");
+}})();
+"""
+        proc = subprocess.run(
+            [node_bin, "-e", script],
+            capture_output=True,
+            text=True,
+            timeout=15
+        )
+        self.assertEqual(proc.returncode, 0, f"Node dwell tracker test failed:\nSTDOUT: {proc.stdout}\nSTDERR: {proc.stderr}")
+        self.assertIn("DWELL_TRACKER_JS_OK", proc.stdout)
+
+
+    def test_frontend_js_salon_controller_xss_guard_and_draft_recovery(self):
+        """调用 Node.js 验证 SalonController 转义渲染、开场品鉴、发送占位及失败恢复草稿"""
+        node_bin = "/root/.nvm/versions/node/v24.12.0/bin/node"
+        if not os.path.exists(node_bin):
+            node_bin = shutil.which("node")
+        if not node_bin:
+            self.skipTest("Node.js 不可用")
+
+        js_path = PROJECT_ROOT / "static" / "js" / "poetry.js"
+        script = f"""
+const assert = require("assert");
+const {{ SalonController }} = require({json.dumps(str(js_path))});
+
+function makeEl(id, tag = "div") {{
+  const el = {{
+    id,
+    tagName: tag.toUpperCase(),
+    className: "",
+    textContent: "",
+    _innerHTML: "",
+    value: "",
+    hidden: false,
+    disabled: false,
+    style: {{}},
+    classList: {{
+      _set: new Set(),
+      add(...cls) {{ cls.forEach(c => this._set.add(c)); }},
+      remove(...cls) {{ cls.forEach(c => this._set.delete(c)); }},
+      toggle(c, force) {{
+        if (force === true) {{ this._set.add(c); return true; }}
+        if (force === false) {{ this._set.delete(c); return false; }}
+        if (this._set.has(c)) {{ this._set.delete(c); return false; }}
+        this._set.add(c); return true;
+      }},
+      contains(c) {{ return this._set.has(c); }}
+    }},
+    scrollHeight: 60,
+    scrollTop: 0,
+    attrs: {{}},
+    children: [],
+    listeners: {{}},
+    setAttribute(k, v) {{ this.attrs[k] = String(v); }},
+    getAttribute(k) {{ return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; }},
+    addEventListener(ev, fn) {{ (this.listeners[ev] = this.listeners[ev] || []).push(fn); }},
+    appendChild(child) {{ this.children.push(child); return child; }},
+    remove() {{}},
+    focus() {{}},
+    querySelectorAll(sel) {{
+      if (sel.includes(".salon-msg")) {{
+        return this.children.filter(c => c.className && (c.className.includes("salon-msg") || c.className.includes("salon-offline-note")));
+      }}
+      return [];
+    }},
+    querySelector(sel) {{
+      if (sel.startsWith("#")) return elMap[sel.slice(1)] || null;
+      return null;
+    }}
+  }};
+  Object.defineProperty(el, "innerHTML", {{
+    get() {{ return this._innerHTML; }},
+    set(v) {{ this._innerHTML = String(v); }}
+  }});
+  el.querySelectorAll = (sel) => {{
+    if (sel.includes(".salon-msg")) {{
+      const kept = [];
+      const removed = [];
+      for (const c of el.children) {{
+        if (c.className && (c.className.includes("salon-msg") || c.className.includes("salon-offline-note"))) {{
+          c.remove = () => {{
+            const idx = el.children.indexOf(c);
+            if (idx >= 0) el.children.splice(idx, 1);
+          }};
+          removed.push(c);
+        }} else kept.push(c);
+      }}
+      return removed;
+    }}
+    return [];
+  }};
+  return el;
+}}
+
+const elMap = {{
+  salonCurrentPoemLabel: makeEl("salonCurrentPoemLabel", "span"),
+  btnBackToTodayPoem: makeEl("btnBackToTodayPoem", "button"),
+  salonMemoryCount: makeEl("salonMemoryCount", "b"),
+  salonMessagesList: makeEl("salonMessagesList", "div"),
+  salonEmptyState: makeEl("salonEmptyState", "div"),
+  btnSalonAskOpening: makeEl("btnSalonAskOpening", "button"),
+  salonComposerForm: makeEl("salonComposerForm", "form"),
+  salonInput: makeEl("salonInput", "textarea"),
+  btnSalonSend: makeEl("btnSalonSend", "button")
+}};
+const panel = makeEl("poetrySalonPanel", "section");
+panel.setAttribute("data-today-poem-id", "poem_01");
+panel.querySelector = (sel) => elMap[sel.replace(/^#/, "")] || null;
+
+// Stub global document/window for createElement & toast
+global.document = {{
+  createElement: (tag) => makeEl("", tag),
+  getElementById: () => makeEl("toastNotice", "div"),
+  body: makeEl("body", "body")
+}};
+
+let shouldFailChat = false;
+const mockApi = {{
+  async getSalonThread(poemId) {{
+    return {{
+      status: "success",
+      poem_id: poemId,
+      messages: [{{ role: "assistant", content: "测试<script>alert(1)</script>\\n第二段", timestamp: "20:30" }}],
+      memory_count: 5
+    }};
+  }},
+  async postSalonChat(payload) {{
+    if (shouldFailChat) {{
+      throw new Error("诗斋茶炉暂未生火，请稍后再试");
+    }}
+    return {{
+      status: "success",
+      poem_id: payload.poem_id,
+      messages: [
+        {{ role: "user", content: payload.message || "opening", timestamp: "20:31" }},
+        {{ role: "assistant", content: "Argon 回响。", timestamp: "20:31" }}
+      ],
+      memory_count: 6
+    }};
+  }}
+}};
+
+(async () => {{
+  const ctrl = new SalonController(panel, mockApi);
+  ctrl.onPoemChanged({{ id: "poem_02", dynasty: "北宋", author: "晏几道", title: "临江仙" }});
+  await new Promise(r => setTimeout(r, 15));
+  assert.strictEqual(elMap.btnBackToTodayPoem.hidden, false, "非今日诗应显示回到今日按钮");
+  assert.strictEqual(elMap.salonMemoryCount.textContent, "5");
+  const msgs = elMap.salonMessagesList.children.filter(c => c.className.includes("salon-msg"));
+  assert.strictEqual(msgs.length, 1);
+  assert.ok(!msgs[0].innerHTML.includes("<script>"), "必须转义 XSS 脚本标签");
+  assert.ok(msgs[0].innerHTML.includes("&lt;script&gt;"));
+
+  // 测试失败时恢复草稿不丢失
+  shouldFailChat = true;
+  elMap.salonInput.value = "别删掉这段草稿";
+  await ctrl.sendChat();
+  assert.strictEqual(elMap.salonInput.value, "别删掉这段草稿", "发送失败必须恢复输入框文字");
+
+  // 测试成功发送更新消息数与记忆条数
+  shouldFailChat = false;
+  await ctrl.sendChat();
+  assert.strictEqual(elMap.salonInput.value, "");
+  assert.strictEqual(elMap.salonMemoryCount.textContent, "6");
+  const msgsAfter = elMap.salonMessagesList.children.filter(c => c.className.includes("salon-msg"));
+  assert.strictEqual(msgsAfter.length, 2);
+  console.log("SALON_JS_OK");
+}})();
+"""
+        proc = subprocess.run(
+            [node_bin, "-e", script],
+            capture_output=True,
+            text=True,
+            timeout=15
+        )
+        self.assertEqual(proc.returncode, 0, f"Node salon test failed:\nSTDOUT: {proc.stdout}\nSTDERR: {proc.stderr}")
+        self.assertIn("SALON_JS_OK", proc.stdout)
+
+
+    def test_frontend_js_salon_controller_async_polling_and_reload_recovery(self):
+        """调用 Node.js 验证 SalonController async:true 轮询、慢提示、网络抖动容忍、失败回滚与刷页接力"""
+        node_bin = "/root/.nvm/versions/node/v24.12.0/bin/node"
+        if not os.path.exists(node_bin):
+            node_bin = shutil.which("node")
+        if not node_bin:
+            self.skipTest("Node.js 不可用")
+
+        js_path = PROJECT_ROOT / "static" / "js" / "poetry.js"
+        script = f"""
+const assert = require("assert");
+const {{ SalonController }} = require({json.dumps(str(js_path))});
+
+function makeEl(id, tag = "div") {{
+  const el = {{
+    id,
+    tagName: tag.toUpperCase(),
+    className: "",
+    textContent: "",
+    _innerHTML: "",
+    value: "",
+    hidden: false,
+    disabled: false,
+    style: {{}},
+    classList: {{
+      _set: new Set(),
+      add(...cls) {{ cls.forEach(c => this._set.add(c)); }},
+      remove(...cls) {{ cls.forEach(c => this._set.delete(c)); }},
+      contains(c) {{ return this._set.has(c); }}
+    }},
+    scrollHeight: 60,
+    scrollTop: 0,
+    attrs: {{}},
+    children: [],
+    listeners: {{}},
+    setAttribute(k, v) {{ this.attrs[k] = String(v); }},
+    getAttribute(k) {{ return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; }},
+    addEventListener(ev, fn) {{ (this.listeners[ev] = this.listeners[ev] || []).push(fn); }},
+    appendChild(child) {{ this.children.push(child); return child; }},
+    remove() {{}},
+    focus() {{ this._focused = true; }},
+    querySelectorAll(sel) {{
+      if (sel.includes(".salon-msg")) {{
+        return this.children.filter(c => c.className && (c.className.includes("salon-msg") || c.className.includes("salon-offline-note")));
+      }}
+      return [];
+    }},
+    querySelector(sel) {{
+      if (sel.startsWith("#")) return elMap[sel.slice(1)] || null;
+      return null;
+    }}
+  }};
+  Object.defineProperty(el, "innerHTML", {{
+    get() {{ return this._innerHTML; }},
+    set(v) {{ this._innerHTML = String(v); }}
+  }});
+  el.querySelectorAll = (sel) => {{
+    if (sel.includes(".salon-msg")) {{
+      const removed = [];
+      for (const c of el.children) {{
+        if (c.className && (c.className.includes("salon-msg") || c.className.includes("salon-offline-note"))) {{
+          c.remove = () => {{
+            const idx = el.children.indexOf(c);
+            if (idx >= 0) el.children.splice(idx, 1);
+          }};
+          removed.push(c);
+        }}
+      }}
+      return removed;
+    }}
+    return [];
+  }};
+  return el;
+}}
+
+const elMap = {{
+  salonCurrentPoemLabel: makeEl("salonCurrentPoemLabel", "span"),
+  btnBackToTodayPoem: makeEl("btnBackToTodayPoem", "button"),
+  salonMemoryCount: makeEl("salonMemoryCount", "b"),
+  salonMessagesList: makeEl("salonMessagesList", "div"),
+  salonEmptyState: makeEl("salonEmptyState", "div"),
+  btnSalonAskOpening: makeEl("btnSalonAskOpening", "button"),
+  salonComposerForm: makeEl("salonComposerForm", "form"),
+  salonInput: makeEl("salonInput", "textarea"),
+  btnSalonSend: makeEl("btnSalonSend", "button")
+}};
+const panel = makeEl("poetrySalonPanel", "section");
+panel.setAttribute("data-today-poem-id", "poem_01");
+panel.querySelector = (sel) => elMap[sel.replace(/^#/, "")] || null;
+
+const toastEl = makeEl("toastNotice", "div");
+const toastMsgEl = makeEl("toastMessage", "span");
+global.document = {{
+  createElement: (tag) => makeEl("", tag),
+  getElementById: (id) => (id === "toastMessage" ? toastMsgEl : toastEl),
+  body: makeEl("body", "body")
+}};
+
+const wait = (ms) => new Promise(r => setTimeout(r, ms));
+
+(async () => {{
+  // 场景 1：sendChat -> async:true 受理 -> slowHint -> 偶发2次网络抖动不退回 -> 成功渲染
+  let scenario = "chat_success";
+  let chatPollStep = 0;
+  let postedPayloads = [];
+  const api = {{
+    async getSalonThread(poemId, jobId) {{
+      if (scenario === "init_idle") {{
+        return {{ status: "success", poem_id: poemId, messages: [], memory_count: 1, pending: false, job_id: "", job_status: "idle", error_message: "" }};
+      }}
+      if (scenario === "chat_success") {{
+        chatPollStep += 1;
+        assert.strictEqual(jobId, "job_c1");
+        if (chatPollStep === 1) {{
+          return {{ status: "success", poem_id: poemId, messages: [{{ role: "user", content: "这句好妙" }}], memory_count: 1, pending: true, job_id: "job_c1", job_status: "running", error_message: "" }};
+        }}
+        if (chatPollStep <= 3) {{
+          return {{ status: "success", poem_id: poemId, messages: [], memory_count: 0, upstream_offline: true }};
+        }}
+        return {{
+          status: "success",
+          poem_id: poemId,
+          messages: [
+            {{ role: "user", content: "这句好妙" }},
+            {{ role: "assistant", content: "是呀，清气扑面而来喵。" }}
+          ],
+          memory_count: 2,
+          pending: false,
+          job_id: "job_c1",
+          job_status: "done",
+          error_message: ""
+        }};
+      }}
+      if (scenario === "chat_error") {{
+        return {{
+          status: "success",
+          poem_id: poemId,
+          messages: [{{ role: "user", content: "旧消息" }}],
+          memory_count: 2,
+          pending: false,
+          job_id: "job_err",
+          job_status: "error",
+          error_message: "后台超时啦"
+        }};
+      }}
+      if (scenario === "opening_async") {{
+        chatPollStep += 1;
+        if (chatPollStep === 1) {{
+          return {{ status: "success", poem_id: poemId, messages: [], memory_count: 2, pending: true, job_id: "job_open", job_status: "running", error_message: "" }};
+        }}
+        return {{
+          status: "success",
+          poem_id: poemId,
+          messages: [{{ role: "assistant", content: "茶泡好了，先看这首开篇。" }}],
+          memory_count: 3,
+          pending: false,
+          job_id: "job_open",
+          job_status: "done",
+          error_message: ""
+        }};
+      }}
+      if (scenario === "reload_pending") {{
+        chatPollStep += 1;
+        if (chatPollStep === 1) {{
+          return {{ status: "success", poem_id: poemId, messages: [{{ role: "user", content: "刷新前发的词" }}], memory_count: 3, pending: true, job_id: "job_reload", job_status: "running", error_message: "" }};
+        }}
+        return {{
+          status: "success",
+          poem_id: poemId,
+          messages: [
+            {{ role: "user", content: "刷新前发的词" }},
+            {{ role: "assistant", content: "刷新后自动接上啦。" }}
+          ],
+          memory_count: 4,
+          pending: false,
+          job_id: "job_reload",
+          job_status: "done",
+          error_message: ""
+        }};
+      }}
+      return {{ status: "success", poem_id: poemId, messages: [], memory_count: 0 }};
+    }},
+    async postSalonChat(payload) {{
+      postedPayloads.push(payload);
+      if (scenario === "chat_success") {{
+        return {{ status: "accepted", pending: true, job_id: "job_c1", poem_id: payload.poem_id, messages: [{{ role: "user", content: payload.message }}], memory_count: 1 }};
+      }}
+      if (scenario === "chat_error") {{
+        return {{ status: "accepted", pending: true, job_id: "job_err", poem_id: payload.poem_id, messages: [{{ role: "user", content: payload.message }}], memory_count: 2 }};
+      }}
+      if (scenario === "opening_async") {{
+        return {{ status: "accepted", pending: true, job_id: "job_open", poem_id: payload.poem_id, messages: [], memory_count: 2 }};
+      }}
+      throw new Error("unexpected");
+    }}
+  }};
+
+  const ctrl = new SalonController(panel, api, {{ pollIntervalMs: 15, slowHintDelayMs: 5, maxPollMs: 5000 }});
+  scenario = "init_idle";
+  ctrl.onPoemChanged({{ id: "poem_01", dynasty: "北宋", author: "晏几道", title: "临江仙" }});
+  await wait(25);
+
+  scenario = "chat_success";
+  chatPollStep = 0;
+  elMap.salonInput.value = "这句好妙";
+  await ctrl.sendChat();
+  assert.strictEqual(postedPayloads[0].async, true, "sendChat must send async: true");
+  assert.strictEqual(ctrl.isBusy, true, "must remain busy while polling after accepted");
+  assert.strictEqual(elMap.btnSalonSend.disabled, true);
+
+  // 等待一次轮询触发 slowHint
+  await wait(22);
+  let renderedMsgs = elMap.salonMessagesList.children.filter(c => c.className.includes("salon-msg"));
+  assert.ok(renderedMsgs.some(m => m.className.includes("is-pending") && m.innerHTML.includes("翻检诗卷细品字句")), "should update slow hint while waiting");
+
+  // 等待轮询完成（历经2次网络抖动容忍后成功）
+  await wait(80);
+  assert.strictEqual(ctrl.isBusy, false, "should release busy after done");
+  assert.strictEqual(elMap.btnSalonSend.disabled, false);
+  assert.strictEqual(elMap.salonInput.value, "");
+  assert.strictEqual(elMap.salonMemoryCount.textContent, "2");
+  renderedMsgs = elMap.salonMessagesList.children.filter(c => c.className.includes("salon-msg"));
+  assert.strictEqual(renderedMsgs.length, 2);
+  assert.ok(renderedMsgs[1].innerHTML.includes("清气扑面而来喵"));
+
+  // 场景 2：轮询返回 job_status === error -> 恢复 prevMessages 与草稿
+  scenario = "chat_error";
+  ctrl.messages = [{{ role: "user", content: "旧消息" }}];
+  elMap.salonInput.value = "差点丢掉的句子";
+  await ctrl.sendChat();
+  assert.strictEqual(ctrl.isBusy, true);
+  await wait(35);
+  assert.strictEqual(ctrl.isBusy, false);
+  assert.strictEqual(elMap.salonInput.value, "差点丢掉的句子", "must restore draft on async job error");
+  assert.strictEqual(ctrl.messages.length, 1);
+
+  // 场景 3：askOpening async: true -> 烹茶展卷占位 -> 轮询结束
+  scenario = "opening_async";
+  chatPollStep = 0;
+  ctrl.messages = [];
+  await ctrl.askOpening();
+  assert.strictEqual(postedPayloads[2].async, true);
+  assert.strictEqual(ctrl.isBusy, true);
+  renderedMsgs = elMap.salonMessagesList.children.filter(c => c.className.includes("salon-msg"));
+  assert.ok(renderedMsgs.some(m => m.innerHTML.includes("烹茶展卷")));
+  await wait(55);
+  assert.strictEqual(ctrl.isBusy, false);
+  assert.strictEqual(ctrl.messages.length, 1);
+  assert.strictEqual(elMap.salonMemoryCount.textContent, "3");
+
+  // 场景 4：刷新页面后 loadThread 发现 pending=true -> 自动接力轮询刷新出来
+  scenario = "reload_pending";
+  chatPollStep = 0;
+  ctrl.onPoemChanged({{ id: "poem_03", dynasty: "唐代", author: "李白", title: "玉阶怨" }});
+  await wait(10);
+  assert.strictEqual(ctrl.isBusy, true, "loadThread with pending=true should enter busy state");
+  renderedMsgs = elMap.salonMessagesList.children.filter(c => c.className.includes("salon-msg"));
+  assert.ok(renderedMsgs.some(m => m.className.includes("is-pending")), "should show pending placeholder after reload");
+  await wait(45);
+  assert.strictEqual(ctrl.isBusy, false);
+  assert.strictEqual(ctrl.messages.length, 2);
+  assert.ok(ctrl.messages[1].content.includes("刷新后自动接上啦"));
+  assert.strictEqual(elMap.salonMemoryCount.textContent, "4");
+
+  // 场景 5：连续 4 次网络失败超过容忍阈值 -> 停止轮询并恢复草稿
+  scenario = "chat_network_fail";
+  const failApi = {{
+    async getSalonThread() {{
+      return {{ status: "success", poem_id: "poem_01", messages: [], memory_count: 0, upstream_offline: true }};
+    }},
+    async postSalonChat(payload) {{
+      return {{ status: "accepted", pending: true, job_id: "job_net_fail", poem_id: payload.poem_id, messages: [{{ role: "user", content: payload.message }}], memory_count: 4 }};
+    }}
+  }};
+  const ctrlFail = new SalonController(panel, failApi, {{ pollIntervalMs: 10, slowHintDelayMs: 5, maxPollMs: 5000 }});
+  ctrlFail.currentPoem = {{ id: "poem_01", dynasty: "北宋", author: "晏几道", title: "临江仙" }};
+  ctrlFail.messages = [{{ role: "user", content: "原有对话" }}];
+  elMap.salonInput.value = "断网保留草稿";
+  await ctrlFail.sendChat();
+  assert.strictEqual(ctrlFail.isBusy, true);
+  await wait(80);
+  assert.strictEqual(ctrlFail.isBusy, false, "should stop polling after >3 consecutive errors");
+  assert.strictEqual(elMap.salonInput.value, "断网保留草稿", "should restore draft after >3 consecutive network errors");
+  assert.strictEqual(ctrlFail.messages.length, 1);
+
+  console.log("SALON_ASYNC_POLL_JS_OK");
+}})();
+"""
+        proc = subprocess.run(
+            [node_bin, "-e", script],
+            capture_output=True,
+            text=True,
+            timeout=15
+        )
+        self.assertEqual(proc.returncode, 0, f"Node async poll test failed:\nSTDOUT: {proc.stdout}\nSTDERR: {proc.stderr}")
+        self.assertIn("SALON_ASYNC_POLL_JS_OK", proc.stdout)
+
+
+class TestPoetrySalonDaemonAsync(unittest.TestCase):
+    """验证 /opt/argon-hub/poetry_salon_daemon.py 异步受理、防重并发、即时落盘、回滚与同步兼容"""
+
+    def setUp(self):
+        daemon_path = Path("/opt/argon-hub/poetry_salon_daemon.py")
+        if not daemon_path.exists():
+            self.skipTest("poetry_salon_daemon.py not present")
+        import importlib.util
+        import urllib.request
+        from http.server import ThreadingHTTPServer
+
+        spec = importlib.util.spec_from_file_location("poetry_salon_daemon_test_mod", str(daemon_path))
+        self.daemon = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.daemon)
+
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.base_tmp = Path(self.tmp_dir.name)
+        self.patches = [
+            patch.object(self.daemon, "BLOG_DATA_DIR", self.base_tmp),
+            patch.object(self.daemon, "CHATS_FILE", self.base_tmp / "poetry_chats.json"),
+            patch.object(self.daemon, "MEMORY_FILE", self.base_tmp / "poetry_memory.json"),
+            patch.object(self.daemon, "SALON_LOCK_FILE", self.base_tmp / "poetry_salon.lock"),
+            patch.object(self.daemon, "USER_DATA_FILE", self.base_tmp / "poetry_user_data.json"),
+        ]
+        for p in self.patches:
+            p.start()
+        self.daemon._ACTIVE_JOBS.clear()
+        self.daemon.ensure_data_files()
+
+        ThreadingHTTPServer.allow_reuse_address = True
+        ThreadingHTTPServer.daemon_threads = True
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), self.daemon.PoetrySalonHandler)
+        self.port = self.server.server_address[1]
+        self.server_thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.server_thread.start()
+        self.urllib_request = urllib.request
+
+    def tearDown(self):
+        try:
+            self.server.shutdown()
+            self.server.server_close()
+        finally:
+            for p in reversed(self.patches):
+                p.stop()
+            self.tmp_dir.cleanup()
+
+    def _get(self, path):
+        req = self.urllib_request.Request(f"http://127.0.0.1:{self.port}{path}", method="GET")
+        with self.urllib_request.urlopen(req, timeout=5) as resp:
+            return resp.status, json.loads(resp.read().decode("utf-8"))
+
+    def _post(self, path, payload):
+        raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        req = self.urllib_request.Request(
+            f"http://127.0.0.1:{self.port}{path}",
+            data=raw,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with self.urllib_request.urlopen(req, timeout=5) as resp:
+            return resp.status, json.loads(resp.read().decode("utf-8"))
+
+    def test_async_chat_persists_user_immediately_dedups_and_completes(self):
+        gate = threading.Event()
+        seen_existing_lens = []
+
+        def fake_invoke(**kwargs):
+            seen_existing_lens.append(len(kwargs["existing_messages"]))
+            gate.wait(timeout=3)
+            return "夜深诗冷，这句正妙。<poetry_memo>偏爱雪梅清逸句</poetry_memo>", "cid_test_1"
+
+        poem = {"id": "poem_01", "title": "临江仙", "author": "晏几道", "dynasty": "北宋", "content": ["梦后楼台高锁"]}
+        with patch.object(self.daemon, "_invoke_salon_agent", side_effect=fake_invoke):
+            status, acc = self._post("/salon/chat", {"poem": poem, "message": "请问这句妙在哪里", "async": True})
+            self.assertEqual(status, 200)
+            self.assertEqual(acc["status"], "accepted")
+            self.assertTrue(acc["pending"])
+            self.assertTrue(acc["job_id"])
+            self.assertEqual(len(acc["messages"]), 1)
+            self.assertEqual(acc["messages"][0]["role"], "user")
+
+            # 并发防重：任务运行期间再发请求应直接返回同一 job_id 且不重复插入消息
+            _, dup = self._post("/salon/chat", {"poem": poem, "message": "重复点发送", "async": True})
+            self.assertEqual(dup["job_id"], acc["job_id"])
+            self.assertEqual(len(dup["messages"]), 1)
+
+            # 轮询期间应返回 pending=True 与运行态 job_status
+            _, mid = self._get(f"/salon/thread?poem_id=poem_01&job_id={acc['job_id']}")
+            self.assertTrue(mid["pending"])
+            self.assertEqual(mid["job_status"], "running")
+            self.assertEqual(len(mid["messages"]), 1)
+
+            # 放行后台任务并等待完成
+            gate.set()
+            deadline = time.time() + 3
+            done = None
+            while time.time() < deadline:
+                _, done = self._get(f"/salon/thread?poem_id=poem_01&job_id={acc['job_id']}")
+                if not done["pending"]:
+                    break
+                time.sleep(0.02)
+
+        self.assertIsNotNone(done)
+        self.assertFalse(done["pending"])
+        self.assertEqual(done["job_status"], "done")
+        self.assertEqual(done["error_message"], "")
+        self.assertEqual(len(done["messages"]), 2, "user 消息不能重复插入，最终应恰好 1 条 user + 1 条 assistant")
+        self.assertEqual(done["messages"][0]["role"], "user")
+        self.assertEqual(done["messages"][1]["role"], "assistant")
+        self.assertEqual(done["memory_count"], 1)
+        self.assertEqual(seen_existing_lens, [0], "传给 _invoke_salon_agent 的 existing_messages 不应包含刚插入的 user 消息")
+
+    def test_async_chat_error_rolls_back_user_message_and_sync_mode_preserved(self):
+        poem = {"id": "poem_02", "title": "鹧鸪天", "author": "晏几道", "dynasty": "北宋", "content": ["彩袖殷勤捧玉钟"]}
+
+        with patch.object(self.daemon, "_invoke_salon_agent", side_effect=RuntimeError("mock failure")):
+            _, acc = self._post("/salon/chat", {"poem": poem, "message": "会被回滚的消息", "async": True})
+            deadline = time.time() + 3
+            final = None
+            while time.time() < deadline:
+                _, final = self._get(f"/salon/thread?poem_id=poem_02&job_id={acc['job_id']}")
+                if not final["pending"]:
+                    break
+                time.sleep(0.02)
+
+        self.assertFalse(final["pending"])
+        self.assertEqual(final["job_status"], "error")
+        self.assertIn("mock failure", final["error_message"])
+        self.assertEqual(final["messages"], [], "后台失败必须回滚删掉未获回复的 user 消息")
+
+        # 同步模式（不传 async）必须 100% 保持原有阻塞并返回 status=success
+        with patch.object(self.daemon, "_invoke_salon_agent", return_value=("同步回复正文", "cid_sync")):
+            _, sync_res = self._post("/salon/chat", {"poem": poem, "message": "同步提问"})
+        self.assertEqual(sync_res["status"], "success")
+        self.assertEqual(sync_res["reply"], "同步回复正文")
+        self.assertEqual(len(sync_res["messages"]), 2)
+
+        # evening_opening async=True：已有消息直接同步返回 skipped=True；空线程时走异步生成并落盘
+        _, skip_res = self._post("/salon/evening_opening", {"poem": poem, "async": True})
+        self.assertEqual(skip_res["status"], "success")
+        self.assertTrue(skip_res.get("skipped"))
+
+        poem_empty = {"id": "poem_03", "title": "水调歌头", "author": "苏轼", "dynasty": "北宋", "content": ["明月几时有"]}
+        with patch.object(self.daemon, "_invoke_salon_agent", return_value=("今夜月明，先斟一盏清茶。", "cid_open")):
+            _, open_acc = self._post("/salon/evening_opening", {"poem": poem_empty, "async": True})
+            self.assertEqual(open_acc["status"], "accepted")
+            self.assertTrue(open_acc["pending"])
+            deadline = time.time() + 3
+            open_done = None
+            while time.time() < deadline:
+                _, open_done = self._get(f"/salon/thread?poem_id=poem_03&job_id={open_acc['job_id']}")
+                if not open_done["pending"]:
+                    break
+                time.sleep(0.02)
+        self.assertIsNotNone(open_done)
+        self.assertFalse(open_done["pending"])
+        self.assertEqual(open_done["job_status"], "done")
+        self.assertEqual(len(open_done["messages"]), 1)
+        self.assertEqual(open_done["messages"][0]["source"], "opening")
+
+        # 超时过期判定（>300s 视为过期 error，不再 pending）
+        with self.daemon._ACTIVE_JOBS_LOCK:
+            self.daemon._ACTIVE_JOBS["poem_stale"] = {
+                "job_id": "job_old",
+                "mode": "chat",
+                "status": "running",
+                "error": "",
+                "started_at": time.time() - 350,
+                "updated_at": time.time() - 350,
+            }
+        _, stale = self._get("/salon/thread?poem_id=poem_stale")
+        self.assertFalse(stale["pending"])
+        self.assertEqual(stale["job_status"], "error")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,286 @@
+{% extends "base.html" %}
+
+{% block title %}阿拉德点卡中心 | {{ site_name }}{% endblock %}
+{% block body_class %}manage-page dnf-cards-page{% endblock %}
+
+{% block content %}
+<style>
+  .dnf-wrap { max-width: 980px; margin: 0 auto; padding: 1.5rem 1rem 3rem; }
+  .dnf-hero {
+    display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: 1rem;
+    padding: 1.5rem 1.75rem; border-radius: 16px;
+    background: linear-gradient(135deg, #1b1714 0%, #2d241d 60%, #3a2b1c 100%);
+    color: #f7efe4; box-shadow: 0 12px 30px rgba(27,23,20,0.16);
+    margin-bottom: 1.25rem;
+  }
+  .dnf-hero .eyebrow {
+    font-size: 0.78rem; letter-spacing: 0.16em; text-transform: uppercase;
+    color: #e6b96d; margin: 0 0 0.35rem;
+  }
+  .dnf-hero h1 { margin: 0 0 0.4rem; font-size: 1.65rem; color: #fff8ee; }
+  .dnf-hero .sub { margin: 0; font-size: 0.92rem; color: #d5c5b0; }
+  .dnf-hero-stat {
+    text-align: right; background: rgba(255,255,255,0.06);
+    border: 1px solid rgba(230,185,109,0.28); border-radius: 12px; padding: 0.85rem 1.2rem;
+  }
+  .dnf-hero-stat .big { font-size: 1.8rem; font-weight: 700; color: #f6cb75; line-height: 1.15; }
+  .dnf-hero-stat .small { font-size: 0.82rem; color: #d5c5b0; margin-top: 0.25rem; }
+
+  .dnf-rules {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 0.75rem;
+    margin-bottom: 1.25rem;
+  }
+  .dnf-rule-box {
+    background: #fffdf9; border: 1px solid #e9e1d4; border-radius: 12px; padding: 0.85rem 1rem;
+  }
+  .dnf-rule-box .t { font-weight: 700; font-size: 0.92rem; color: #2b241f; margin-bottom: 0.2rem; }
+  .dnf-rule-box .d { font-size: 0.82rem; color: #6b5e52; line-height: 1.45; }
+
+  .dnf-toolbar {
+    display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.75rem;
+    margin-bottom: 1rem;
+  }
+  .dnf-filters { display: flex; flex-wrap: wrap; gap: 0.45rem; }
+  .dnf-pill {
+    border: 1px solid #dfd6c7; background: #fffdf9; color: #4a4036;
+    border-radius: 999px; padding: 0.38rem 0.9rem; font-size: 0.86rem; cursor: pointer;
+    transition: all 0.15s ease;
+  }
+  .dnf-pill.is-active { background: #26201b; color: #f6cb75; border-color: #26201b; }
+  .dnf-actions { display: flex; gap: 0.5rem; align-items: center; }
+  .dnf-btn-link {
+    text-decoration: none; font-size: 0.85rem; padding: 0.4rem 0.85rem;
+    border-radius: 8px; border: 1px solid #d6cbb9; color: #3c332b; background: #fffdf9;
+  }
+
+  .dnf-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 1rem; }
+  .dnf-card {
+    position: relative; overflow: hidden;
+    background: linear-gradient(160deg, #fffdf8 0%, #f8f2e7 100%);
+    border: 1px solid #e2d5bf; border-radius: 14px; padding: 1.05rem 1.15rem;
+    box-shadow: 0 4px 14px rgba(45, 34, 22, 0.06);
+    display: flex; flex-direction: column; gap: 0.65rem;
+  }
+  .dnf-card::before {
+    content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 4px;
+    background: var(--accent, #c84b31);
+  }
+  .dnf-card-top { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; }
+  .dnf-badge {
+    display: inline-flex; align-items: center; gap: 0.35rem;
+    font-size: 0.78rem; font-weight: 700; padding: 0.2rem 0.6rem; border-radius: 999px;
+    color: var(--accent, #c84b31); background: var(--badge-bg, #fdecea);
+  }
+  .dnf-date { font-size: 0.82rem; color: #7a6d60; font-variant-numeric: tabular-nums; }
+  .dnf-face {
+    display: flex; justify-content: space-between; align-items: baseline;
+  }
+  .dnf-amount { font-size: 1.55rem; font-weight: 800; color: #241c16; font-variant-numeric: tabular-nums; }
+  .dnf-amount span { font-size: 0.82rem; font-weight: 600; color: #8c6a35; margin-left: 0.25rem; }
+  .dnf-tier { font-size: 0.8rem; color: #8c6a35; font-weight: 600; }
+  .dnf-summary { font-size: 0.85rem; color: #564b41; line-height: 1.4; min-height: 1.2rem; }
+
+  .dnf-code-box {
+    display: flex; align-items: center; justify-content: space-between; gap: 0.5rem;
+    background: #1f1a16; color: #f7d58b; border-radius: 9px; padding: 0.55rem 0.7rem;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.82rem;
+    letter-spacing: 0.04em;
+  }
+  .dnf-code-text.is-masked { filter: blur(5px); user-select: none; cursor: pointer; }
+  .dnf-copy-btn {
+    flex-shrink: 0; border: 0; border-radius: 6px; padding: 0.32rem 0.65rem;
+    background: #e6b96d; color: #1f1a16; font-weight: 700; font-size: 0.78rem; cursor: pointer;
+  }
+  .dnf-copy-btn:hover { background: #f2ca82; }
+  .dnf-empty {
+    text-align: center; padding: 3rem 1rem; color: #7a6d60;
+    background: #fffdf9; border: 1px dashed #d8cbb8; border-radius: 14px;
+  }
+  .dnf-toast {
+    position: fixed; bottom: 1.5rem; left: 50%; transform: translateX(-50%);
+    background: #1f1a16; color: #f6cb75; padding: 0.6rem 1.15rem; border-radius: 999px;
+    font-size: 0.88rem; box-shadow: 0 8px 24px rgba(0,0,0,0.22);
+    opacity: 0; pointer-events: none; transition: opacity 0.2s ease; z-index: 999;
+  }
+  .dnf-toast.show { opacity: 1; }
+
+  html[data-theme="dark"] .dnf-rule-box {
+    background: #231b17;
+    border-color: rgba(212, 146, 99, 0.24);
+  }
+  html[data-theme="dark"] .dnf-rule-box .t { color: #f0e1cf; }
+  html[data-theme="dark"] .dnf-rule-box .d { color: #bba99b; }
+  html[data-theme="dark"] .dnf-pill {
+    background: #231b17;
+    border-color: rgba(212, 146, 99, 0.26);
+    color: #e6d6c5;
+  }
+  html[data-theme="dark"] .dnf-pill.is-active {
+    background: #d49263;
+    border-color: #d49263;
+    color: #1a120e;
+  }
+  html[data-theme="dark"] .dnf-btn-link {
+    background: #231b17;
+    border-color: rgba(212, 146, 99, 0.28);
+    color: #efe4d8;
+  }
+  html[data-theme="dark"] .dnf-card {
+    background: linear-gradient(160deg, #271f1a 0%, #1d1613 100%);
+    border-color: rgba(212, 146, 99, 0.24);
+    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.28);
+  }
+  html[data-theme="dark"] .dnf-badge {
+    background: rgba(212, 146, 99, 0.16);
+    color: #f0c282;
+  }
+  html[data-theme="dark"] .dnf-date { color: #aa9687; }
+  html[data-theme="dark"] .dnf-amount { color: #f6eadb; }
+  html[data-theme="dark"] .dnf-amount span { color: #d9b264; }
+  html[data-theme="dark"] .dnf-summary { color: #cbb8a5; }
+  html[data-theme="dark"] .dnf-code-box {
+    background: #140f0c;
+    border: 1px solid rgba(212, 146, 99, 0.2);
+  }
+  html[data-theme="dark"] .dnf-empty {
+    background: #231b17;
+    border-color: rgba(212, 146, 99, 0.28);
+    color: #bba99b;
+  }
+</style>
+
+<div class="dnf-wrap">
+  <section class="dnf-hero">
+    <div>
+      <p class="eyebrow">ARAD DISCIPLINE POINT CARDS · 仅管理员可见</p>
+      <h1>阿拉德自律点卡中心</h1>
+      <p class="sub">统计起点：{{ dashboard.start_date }} 起 · 每一张点卡均由真实打卡记录通过 HMAC-SHA256 签名签发，带回本地充值台兑换真点券</p>
+    </div>
+    <div class="dnf-hero-stat">
+      <div class="big">{{ "{:,}".format(dashboard.total_cera) }} 点券</div>
+      <div class="small">共 {{ dashboard.total_cards }} 张点卡 · 折合 ¥{{ "%.2f"|format(dashboard.total_rmb) }} 模拟点卡</div>
+    </div>
+  </section>
+
+  {% set manage_active_tab = "dnf" %}
+  {% include "_manage_subnav.html" %}
+
+  <section class="dnf-rules">
+    <div class="dnf-rule-box">
+      <div class="t">健身打卡 · 800 ~ 1,000 点券</div>
+      <div class="d">每日限 1 张；训练 ≥ 45 分钟或 RPE ≥ 8 或 ≥ 5 动作自动升级为 1,000 点券黄金体能卡。</div>
+    </div>
+    <div class="dnf-rule-box">
+      <div class="t">日常日记 · 300 ~ 400 点券</div>
+      <div class="d">每日限 1 张；正文满 300 字自动升级为 400 点券精写日记卡。</div>
+    </div>
+    <div class="dnf-rule-box">
+      <div class="t">博客文章 · 1,200 ~ 2,000 点券</div>
+      <div class="d">每篇 1 张；正文满 1,500 字升级为 2,000 点券深渊长文卡。</div>
+    </div>
+    <div class="dnf-rule-box">
+      <div class="t">每周体测 · 150 点券</div>
+      <div class="d">每自然周限 1 张，鼓励稳定追踪体重与腰围变化。</div>
+    </div>
+  </section>
+
+  <div class="dnf-toolbar">
+    <div class="dnf-filters" id="dnfFilters">
+      <button type="button" class="dnf-pill is-active" data-filter="ALL">全部 ({{ dashboard.total_cards }})</button>
+      <button type="button" class="dnf-pill" data-filter="FIT">健身 ({{ dashboard.by_type.FIT.count }})</button>
+      <button type="button" class="dnf-pill" data-filter="DRY">日记 ({{ dashboard.by_type.DRY.count }})</button>
+      <button type="button" class="dnf-pill" data-filter="BLG">博客 ({{ dashboard.by_type.BLG.count }})</button>
+      <button type="button" class="dnf-pill" data-filter="BDY">体测 ({{ dashboard.by_type.BDY.count }})</button>
+    </div>
+    <div class="dnf-actions">
+      <button type="button" class="dnf-pill" id="toggleMaskBtn">刮开全部涂层</button>
+      <a class="dnf-btn-link" href="{{ url_for('main.blog_manage') }}">返回管理</a>
+    </div>
+  </div>
+
+  {% if dashboard.cards %}
+    <div class="dnf-grid" id="dnfGrid">
+      {% for c in dashboard.cards %}
+        <article class="dnf-card" data-type="{{ c.type }}" style="--accent: {{ c.accent }}; --badge-bg: {{ c.badge_bg }};">
+          <div class="dnf-card-top">
+            <span class="dnf-badge">{{ c.type_label }} · {{ c.tier }}</span>
+            <span class="dnf-date">{{ c.date }}</span>
+          </div>
+          <div class="dnf-face">
+            <div class="dnf-amount">{{ "{:,}".format(c.amount) }}<span>点券 (¥{{ "%.1f"|format(c.rmb) }})</span></div>
+          </div>
+          <div class="dnf-summary">{{ c.summary }}</div>
+          <div class="dnf-code-box">
+            <span class="dnf-code-text is-masked" title="点击刮开涂层">{{ c.code }}</span>
+            <button type="button" class="dnf-copy-btn" data-code="{{ c.code }}">复制卡密</button>
+          </div>
+        </article>
+      {% endfor %}
+    </div>
+  {% else %}
+    <div class="dnf-empty">从 {{ dashboard.start_date }} 起暂时还没有可签发的打卡记录，去练一组或写篇日记就能领点卡啦！</div>
+  {% endif %}
+</div>
+
+<div class="dnf-toast" id="dnfToast">已复制点卡卡密</div>
+
+<script>
+(function() {
+  const toast = document.getElementById("dnfToast");
+  let toastTimer = null;
+  function showToast(msg) {
+    toast.textContent = msg;
+    toast.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toast.classList.remove("show"), 1800);
+  }
+
+  document.querySelectorAll(".dnf-code-text").forEach(el => {
+    el.addEventListener("click", () => el.classList.remove("is-masked"));
+  });
+
+  const toggleBtn = document.getElementById("toggleMaskBtn");
+  let revealed = false;
+  if (toggleBtn) {
+    toggleBtn.addEventListener("click", () => {
+      revealed = !revealed;
+      document.querySelectorAll(".dnf-code-text").forEach(el => {
+        el.classList.toggle("is-masked", !revealed);
+      });
+      toggleBtn.textContent = revealed ? "重新盖上涂层" : "刮开全部涂层";
+    });
+  }
+
+  document.querySelectorAll(".dnf-copy-btn").forEach(btn => {
+    btn.addEventListener("click", async () => {
+      const code = btn.getAttribute("data-code");
+      const codeEl = btn.parentElement.querySelector(".dnf-code-text");
+      if (codeEl) codeEl.classList.remove("is-masked");
+      try {
+        await navigator.clipboard.writeText(code);
+        showToast("已复制：" + code);
+      } catch (e) {
+        const ta = document.createElement("textarea");
+        ta.value = code;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        document.body.removeChild(ta);
+        showToast("已复制：" + code);
+      }
+    });
+  });
+
+  document.querySelectorAll("#dnfFilters .dnf-pill").forEach(pill => {
+    pill.addEventListener("click", () => {
+      const f = pill.getAttribute("data-filter");
+      document.querySelectorAll("#dnfFilters .dnf-pill").forEach(p => p.classList.remove("is-active"));
+      pill.classList.add("is-active");
+      document.querySelectorAll("#dnfGrid .dnf-card").forEach(card => {
+        card.style.display = (f === "ALL" || card.getAttribute("data-type") === f) ? "" : "none";
+      });
+    });
+  });
+})();
+</script>
+{% endblock %}

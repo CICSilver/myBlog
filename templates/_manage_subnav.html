@@ -1,0 +1,17 @@
+<nav class="manage-subnav" aria-label="站务管理导航">
+  <a
+    class="manage-subnav-link{% if manage_active_tab == 'posts' %} is-active{% endif %}"
+    href="{{ url_for('main.blog_manage') }}"
+    {% if manage_active_tab == 'posts' %}aria-current="page"{% endif %}
+  >文章归档</a>
+  <a
+    class="manage-subnav-link{% if manage_active_tab == 'views' %} is-active{% endif %}"
+    href="{{ url_for('main.article_view_manage') }}"
+    {% if manage_active_tab == 'views' %}aria-current="page"{% endif %}
+  >浏览统计</a>
+  <a
+    class="manage-subnav-link{% if manage_active_tab == 'dnf' %} is-active{% endif %}"
+    href="{{ url_for('main.manage_dnf_cards') }}"
+    {% if manage_active_tab == 'dnf' %}aria-current="page"{% endif %}
+  >扩展联动 · 点卡</a>
+</nav>

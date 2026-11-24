@@ -40,11 +40,12 @@ import re
 import tempfile
 import time
 import unittest
+from datetime import date, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
 from app import create_app
-from app.auth import CSRF_SESSION_KEY
+from app.auth import ADMIN_SESSION_KEY, CSRF_SESSION_KEY
 from app.poetry import (
     DEFAULT_GAMMA,
     DIMENSION_WEIGHTS,
@@ -61,7 +62,7 @@ from app.poetry import (
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 REAL_POEMS_PATH = PROJECT_ROOT / "app" / "data" / "poems.json"
 
-APPROVED_DYNASTIES = {"唐代", "五代", "北宋", "南宋", "金代", "元代", "明代", "清代"}
+APPROVED_DYNASTIES = {"汉魏六朝", "唐代", "五代", "北宋", "南宋", "金代", "元代", "明代", "清代"}
 APPROVED_STYLES = {"清丽婉约", "澄澈疏朗", "清骨入神", "俊逸风骨", "纤巧灵动", "纯粹深情"}
 APPROVED_MOODS = {"幽微相思", "别后怀人", "独立清醒", "苍茫通达", "恬淡隐逸", "微寒羁旅", "闲愁清冷"}
 APPROVED_THEMES = {
@@ -125,8 +126,15 @@ class BasePoetryE2ETestCase(unittest.TestCase):
         self.patcher_mod.stop()
         self.temp_dir.cleanup()
 
+    @staticmethod
+    def _login_admin(client) -> None:
+        """为测试客户端注入管理员登录态"""
+        with client.session_transaction() as sess:
+            sess[ADMIN_SESSION_KEY] = True
+
     def _get_csrf_token(self, client) -> str:
-        """访问首页以在 session 中生成合法的 CSRF Token 并返回"""
+        """以管理员身份访问 /poetry 以在 session 中生成合法的 CSRF Token 并返回"""
+        self._login_admin(client)
         res = client.get("/poetry")
         self.assertEqual(res.status_code, 200)
         with client.session_transaction() as sess:
@@ -143,15 +151,15 @@ class TestTier1DatasetAndTags(BasePoetryE2ETestCase):
     """Tier 1.1: 诗词数据集与四维正交标签核心功能测试 (>=5用例)"""
 
     def test_01_dataset_file_structure_and_total(self):
-        """1.1 校验数据集文件结构：顶层字段 total=40，poems 数组与 tags 索引字典均合法"""
+        """1.1 校验数据集文件结构：顶层字段 total=365，poems 数组与 tags 索引字典均合法"""
         self.assertTrue(REAL_POEMS_PATH.exists(), f"诗词数据集文件不存在: {REAL_POEMS_PATH}")
         with open(REAL_POEMS_PATH, "r", encoding="utf-8") as f:
             raw_data = json.load(f)
 
-        self.assertEqual(raw_data.get("total"), 40)
+        self.assertEqual(raw_data.get("total"), 365)
         self.assertIn("version", raw_data)
         self.assertIsInstance(raw_data.get("poems"), list)
-        self.assertEqual(len(raw_data["poems"]), 40)
+        self.assertEqual(len(raw_data["poems"]), 365)
         self.assertIsInstance(raw_data.get("tags"), dict)
 
     def test_02_all_poems_contain_mandatory_fields(self):
@@ -194,12 +202,12 @@ class TestTier1DatasetAndTags(BasePoetryE2ETestCase):
             self.assertIn(tags["theme"], APPROVED_THEMES, f"{pid} 非法意象: {tags['theme']}")
 
     def test_04_handwritten_golden_ratio_distribution(self):
-        """1.4 校验亲笔手抄典藏比例：13 首手抄篇目为 True，27 首为 False"""
+        """1.4 校验亲笔手抄典藏比例：13 首手抄篇目为 True，352 首为 False"""
         poems = self.manager.get_all_poems()
         handwritten = [p for p in poems if p.get("is_handwritten") is True]
         self.assertEqual(len(handwritten), 13, f"手抄篇目应为 13 首，实际为 {len(handwritten)}")
         non_handwritten = [p for p in poems if p.get("is_handwritten") is False]
-        self.assertEqual(len(non_handwritten), 27, f"常规篇目应为 27 首，实际为 {len(non_handwritten)}")
+        self.assertEqual(len(non_handwritten), 352, f"常规篇目应为 352 首，实际为 {len(non_handwritten)}")
 
     def test_05_api_dataset_endpoint_contract(self):
         """1.5 校验 GET /api/poetry/dataset 契约：返回 HTTP 200，格式与内容完全一致"""
@@ -208,17 +216,34 @@ class TestTier1DatasetAndTags(BasePoetryE2ETestCase):
             self.assertEqual(res.status_code, 200)
             data = res.get_json()
             self.assertEqual(data["status"], "success")
-            self.assertEqual(data["total"], 40)
-            self.assertEqual(len(data["poems"]), 40)
+            self.assertEqual(data["total"], 365)
+            self.assertEqual(len(data["poems"]), 365)
             self.assertIn("tags", data)
             self.assertEqual(data["poems"][0]["id"], "poem_01")
 
     def test_06_daily_poem_deterministic_algorithm(self):
-        """1.6 校验公历每日一诗哈希选取的确定性与一致性"""
+        """1.6 校验权重驱动每日一诗同日一致性及有效停留 >= 5 秒后零重复推进"""
         p1 = self.manager.get_daily_poem()
         p2 = self.manager.get_daily_poem()
         self.assertIsNotNone(p1)
         self.assertEqual(p1["id"], p2["id"], "同一天内多次获取每日一诗结果必须一致")
+
+        # 若连续 30 天每天都在诗斋有效停留满 5 秒，则每日一诗逐首消重不重复
+        start = date(2026, 1, 1)
+        drawn_ids = []
+        for i in range(30):
+            cur_day = start + timedelta(days=i)
+            daily = self.manager.get_daily_poem(cur_day)
+            self.assertNotIn(daily["id"], drawn_ids)
+            drawn_ids.append(daily["id"])
+            res = self.manager.record_interaction(
+                daily["id"],
+                "dwell",
+                details={"dwell_seconds": 5, "source": "poetry_hall"},
+                target_date=cur_day,
+            )
+            self.assertTrue(res["counted_as_seen"])
+        self.assertEqual(len(set(drawn_ids)), 30)
 
 
 class TestTier1HomepageSidebarSSR(BasePoetryE2ETestCase):
@@ -265,20 +290,32 @@ class TestTier1HomepageSidebarSSR(BasePoetryE2ETestCase):
             self.assertIn('id="sidebarLikeBtn"', html)
 
     def test_05_sidebar_navigation_link_points_to_poetry_hall(self):
-        """2.5 侧边栏卡片背面包含直达诗斋大厅的超链接 /poetry"""
+        """2.5 未登录首页不渲染入诗斋与换一阕，已登录首页渲染入诗斋与书签菜单诗斋入口"""
         with self.app.test_client() as client:
-            res = client.get("/")
-            html = res.get_data(as_text=True)
-            self.assertIn('poetry-enter-hall-link', html)
-            self.assertIn('/poetry', html)
+            guest_html = client.get("/").get_data(as_text=True)
+            self.assertNotIn('sidebarSwitchBtn', guest_html)
+            self.assertNotIn('sidebarEnterHallLink', guest_html)
+            self.assertNotIn('入诗斋', guest_html)
+
+            self._login_admin(client)
+            admin_html = client.get("/").get_data(as_text=True)
+            self.assertIn('poetry-enter-hall-link', admin_html)
+            self.assertIn('/poetry', admin_html)
+            self.assertIn('onclick="navigateToPoetry()">诗斋</button>', admin_html)
+            self.assertNotIn('sidebarSwitchBtn', admin_html)
 
 
 class TestTier1StandalonePoetryHallSSR(BasePoetryE2ETestCase):
-    """Tier 1.3: 独立 /poetry 诗斋沉浸页渲染与组件完备性 (>=5用例)"""
+    """Tier 1.3: 独立 /poetry 诗斋沉浸页管理员鉴权、SSR 渲染与夜话小窗完备性 (>=6用例)"""
 
-    def test_01_poetry_hall_returns_200_and_shell_element(self):
-        """3.1 访问 /poetry 返回 200，渲染诗斋骨架与返回归档导航"""
+    def test_01_poetry_hall_requires_login_and_renders_shell_for_admin(self):
+        """3.1 未登录访问 /poetry 302 跳转登录页，管理员访问返回 200 与诗斋骨架"""
         with self.app.test_client() as client:
+            anon_res = client.get("/poetry", follow_redirects=False)
+            self.assertEqual(anon_res.status_code, 302)
+            self.assertIn("next=/poetry", anon_res.headers["Location"])
+
+            self._login_admin(client)
             res = client.get("/poetry")
             self.assertEqual(res.status_code, 200)
             html = res.get_data(as_text=True)
@@ -286,40 +323,51 @@ class TestTier1StandalonePoetryHallSSR(BasePoetryE2ETestCase):
             self.assertIn('class="poetry-back-home"', html)
             self.assertIn("诗斋", html)
 
-    def test_02_filter_panel_renders_four_orthogonal_dimension_chips(self):
-        """3.2 筛选面板正确呈现朝代、风格、心境、意象四维过滤标签及清空按钮"""
+    def test_02_filter_bar_removed_static_tags_and_salon_panel_rendered(self):
+        """3.2 已移除筛选栏，保留静态意境题签并呈现宣纸茶案风「诗斋夜话」小窗"""
         with self.app.test_client() as client:
+            self._login_admin(client)
             res = client.get("/poetry")
+            self.assertEqual(res.status_code, 200)
             html = res.get_data(as_text=True)
-            self.assertIn('data-dim-toggle="dynasty"', html)
-            self.assertIn('data-dim-toggle="style"', html)
-            self.assertIn('data-dim-toggle="mood"', html)
-            self.assertIn('data-dim-toggle="theme"', html)
-            self.assertIn('id="btnFilterAll"', html)
-            self.assertIn('id="btnFilterClear"', html)
+            self.assertNotIn("poetry-filter-bar", html)
+            self.assertNotIn("data-dim-toggle", html)
+            self.assertNotIn('id="btnFilterAll"', html)
+            self.assertIn('class="poetry-mini-tag is-static"', html)
+            self.assertIn('id="poetrySalonPanel"', html)
+            self.assertIn('id="salonMessagesList"', html)
+            self.assertIn('id="btnSalonAskOpening"', html)
+            self.assertIn('id="salonInput"', html)
+            self.assertIn('id="btnSalonSend"', html)
 
     def test_03_stage_card_renders_verse_lines_with_cinnabar_buttons(self):
         """3.3 主舞台 3D 卡片正确输出诗句行与朱笔圈点圆点 (.verse-line-dot)"""
         with self.app.test_client() as client:
+            self._login_admin(client)
             res = client.get("/poetry")
+            self.assertEqual(res.status_code, 200)
             html = res.get_data(as_text=True)
             self.assertIn('id="immersiveCardInner"', html)
             self.assertIn('class="poem-reading-line verse-line verse-line-item"', html)
             self.assertIn('class="verse-line-dot"', html)
 
     def test_04_stage_controls_bar_buttons_present(self):
-        """3.4 操作工具栏包含换一阕、喜欢整首、展卷全篇按钮"""
+        """3.4 操作工具栏已移除换一阕，保留喜欢整首与展卷全篇按钮"""
         with self.app.test_client() as client:
+            self._login_admin(client)
             res = client.get("/poetry")
+            self.assertEqual(res.status_code, 200)
             html = res.get_data(as_text=True)
-            self.assertIn('id="btnSwitchPoem"', html)
+            self.assertNotIn('id="btnSwitchPoem"', html)
             self.assertIn('id="btnImmLike"', html)
             self.assertIn('id="btnFlipCard"', html)
 
     def test_05_analytics_dashboard_and_drawer_tabs_rendered(self):
         """3.5 底部私藏册页渲染旁批列表、喜欢全篇列表与切换页签"""
         with self.app.test_client() as client:
+            self._login_admin(client)
             res = client.get("/poetry")
+            self.assertEqual(res.status_code, 200)
             html = res.get_data(as_text=True)
             self.assertIn('class="poetry-notebook-panel"', html)
             self.assertIn('id="tabExcerpts"', html)
@@ -330,7 +378,9 @@ class TestTier1StandalonePoetryHallSSR(BasePoetryE2ETestCase):
     def test_06_csrf_meta_tag_present_in_head(self):
         """3.6 页面 head 中输出合法的 CSRF Token meta 标签"""
         with self.app.test_client() as client:
+            self._login_admin(client)
             res = client.get("/poetry")
+            self.assertEqual(res.status_code, 200)
             html = res.get_data(as_text=True)
             match = re.search(r'<meta\s+name="csrf-token"\s+content="([^"]+)"', html)
             self.assertIsNotNone(match, "未找到 meta[name='csrf-token']")
@@ -646,7 +696,8 @@ class TestTier2BoundaryAndCornerCases(BasePoetryE2ETestCase):
     def test_07_csrf_missing_on_like_mutation_rejected_403(self):
         """2.7 会话建立后，POST /api/poetry/like 缺失 CSRF Token 返回 HTTP 403"""
         with self.app.test_client() as client:
-            client.get("/poetry")  # 产生 session csrf_token
+            self._login_admin(client)
+            self.assertEqual(client.get("/poetry").status_code, 200)  # 产生 session csrf_token
             res = client.post(
                 "/api/poetry/like",
                 data=json.dumps({"poem_id": "poem_01", "action": "like"}),
@@ -658,7 +709,8 @@ class TestTier2BoundaryAndCornerCases(BasePoetryE2ETestCase):
     def test_08_csrf_missing_on_excerpt_like_rejected_403(self):
         """2.8 POST /api/poetry/excerpt_like 缺失 CSRF Token 返回 HTTP 403"""
         with self.app.test_client() as client:
-            client.get("/poetry")
+            self._login_admin(client)
+            self.assertEqual(client.get("/poetry").status_code, 200)
             res = client.post(
                 "/api/poetry/excerpt_like",
                 data=json.dumps({"poem_id": "poem_01", "text": "东溪春近好同归。", "action": "like"}),
@@ -669,7 +721,8 @@ class TestTier2BoundaryAndCornerCases(BasePoetryE2ETestCase):
     def test_09_csrf_missing_on_interaction_rejected_403(self):
         """2.9 POST /api/poetry/interaction 缺失 CSRF Token 返回 HTTP 403"""
         with self.app.test_client() as client:
-            client.get("/poetry")
+            self._login_admin(client)
+            self.assertEqual(client.get("/poetry").status_code, 200)
             res = client.post(
                 "/api/poetry/interaction",
                 data=json.dumps({"poem_id": "poem_01", "action": "flip"}),
@@ -680,7 +733,8 @@ class TestTier2BoundaryAndCornerCases(BasePoetryE2ETestCase):
     def test_10_csrf_forged_on_mutation_rejected_403(self):
         """2.10 携带伪造/篡改的 CSRF Token 发起变更请求返回 HTTP 403"""
         with self.app.test_client() as client:
-            client.get("/poetry")
+            self._login_admin(client)
+            self.assertEqual(client.get("/poetry").status_code, 200)
             res = client.post(
                 "/api/poetry/like",
                 data=json.dumps({"poem_id": "poem_01", "action": "like"}),
@@ -879,7 +933,8 @@ class TestTier4RealWorldWorkloads(BasePoetryE2ETestCase):
             home_html = home_res.get_data(as_text=True)
             self.assertIn("sidebarPoetryCard", home_html)
 
-            # 步骤 2：步入诗斋沉浸大厅，提取 CSRF Token
+            # 步骤 2：管理员登录后步入诗斋沉浸大厅，提取 CSRF Token
+            self._login_admin(client)
             hall_res = client.get("/poetry")
             self.assertEqual(hall_res.status_code, 200)
             token = self._get_csrf_token(client)
@@ -888,7 +943,7 @@ class TestTier4RealWorldWorkloads(BasePoetryE2ETestCase):
             # 步骤 3：加载初始状态
             ds_res = client.get("/api/poetry/dataset")
             self.assertEqual(ds_res.status_code, 200)
-            self.assertEqual(ds_res.get_json()["total"], 40)
+            self.assertEqual(ds_res.get_json()["total"], 365)
 
             pref_init = client.get("/api/poetry/preferences").get_json()
             self.assertEqual(len(pref_init["liked_poem_ids"]), 0)
@@ -915,7 +970,7 @@ class TestTier4RealWorldWorkloads(BasePoetryE2ETestCase):
             self.assertEqual(exc_res.status_code, 200)
             self.assertTrue(exc_res.get_json()["liked"])
 
-            # 步骤 6：记录翻转卡片流水
+            # 步骤 6：记录翻转卡片流水（flip 不计入已读）与诗斋有效停留 >= 5 秒（才计入已读降权）
             inter_res = client.post(
                 "/api/poetry/interaction",
                 data=json.dumps({"poem_id": "poem_01", "action": "flip"}),
@@ -923,6 +978,22 @@ class TestTier4RealWorldWorkloads(BasePoetryE2ETestCase):
                 headers=headers,
             )
             self.assertEqual(inter_res.status_code, 200)
+            self.assertFalse(inter_res.get_json()["counted_as_seen"])
+            self.assertNotIn("poem_01", inter_res.get_json()["seen_counts"])
+
+            dwell_res = client.post(
+                "/api/poetry/interaction",
+                data=json.dumps({
+                    "poem_id": "poem_01",
+                    "action": "dwell",
+                    "details": {"dwell_seconds": 5, "source": "poetry_hall"},
+                }),
+                content_type="application/json",
+                headers=headers,
+            )
+            self.assertEqual(dwell_res.status_code, 200)
+            self.assertTrue(dwell_res.get_json()["counted_as_seen"])
+            self.assertEqual(dwell_res.get_json()["seen_counts"].get("poem_01"), 1)
 
             # 步骤 7：底层文件物理校验（专供服务器端 agy 智能助手分析）
             self.assertTrue(self.test_user_data_path.exists())
@@ -936,12 +1007,18 @@ class TestTier4RealWorldWorkloads(BasePoetryE2ETestCase):
             self.assertGreater(disk_data["tag_weights"].get("清丽婉约", 0), 2.5)
             self.assertGreaterEqual(len(disk_data["interaction_history"]), 3)
 
-            # 步骤 8：验证 Softmax 推荐概率收敛倾斜
+            # 步骤 8：验证已读防重与 Softmax 推荐概率收敛倾斜
             rec_probs = self.manager.compute_recommendation_probabilities()
             self.assertAlmostEqual(sum(rec_probs.values()), 1.0, places=4)
-            # poem_01 具有最高偏好累加，其采样概率应当在 32 首中位居前列
+            # 步骤 6 已翻看 poem_01，在池中仍有其余 39 首未读诗词时，poem_01 本轮概率置 0 不重复出现
+            self.assertEqual(rec_probs["poem_01"], 0.0, "已读诗词在未刷完词池前应当避免重复推荐")
+            # 未读诗词中与 poem_01 同风格的未读佳作应当获得最高抽卡概率
             max_prob_pid = max(rec_probs, key=rec_probs.get)
-            self.assertEqual(max_prob_pid, "poem_01", "高权重点赞诗词应当获得最高的抽卡概率")
+            max_prob_poem = self.manager.get_poem_by_id(max_prob_pid)
+            self.assertEqual(max_prob_poem["tags"]["style"], "清丽婉约")
+            # 若忽略已读抑制（纯标签权重检验），poem_01 仍具有最高 Softmax 权重
+            pure_probs = self.manager.compute_recommendation_probabilities(seen_counts={})
+            self.assertEqual(max(pure_probs, key=pure_probs.get), "poem_01", "高权重点赞诗词在无已读抑制时应当获得最高抽卡概率")
 
             # 步骤 9：用户取消圈点与整首雅赏，验证权重回退与干净落盘
             client.post("/api/poetry/excerpt_like",
@@ -1022,9 +1099,51 @@ class TestTier4RealWorldWorkloads(BasePoetryE2ETestCase):
             self.assertIn("已喜欢", home_html)
 
             # 2. 诗斋沉浸页 SSR 应将 liked_poem_ids 与 liked_excerpts 传入上下文
+            self._login_admin(client)
             hall_res = client.get("/poetry")
             hall_html = hall_res.get_data(as_text=True)
             self.assertIn(daily_id, hall_html)
+
+    def test_05_dwell_threshold_and_daily_lock_http_e2e(self):
+        """4.5 E2E 验证不足 5 秒不降权、满 5 秒落盘降权且当天每日一诗锁定不闪跳"""
+        with self.app.test_client() as client:
+            token = self._get_csrf_token(client)
+            headers = {"X-CSRF-Token": token}
+
+            daily_before = client.get("/api/poetry/daily").get_json()["poem"]["id"]
+
+            # 不足 5 秒停留：不记录已阅
+            short_res = client.post(
+                "/api/poetry/interaction",
+                data=json.dumps({
+                    "poem_id": daily_before,
+                    "action": "dwell",
+                    "details": {"dwell_seconds": 4, "source": "poetry_hall"},
+                }),
+                content_type="application/json",
+                headers=headers,
+            )
+            self.assertEqual(short_res.status_code, 200)
+            self.assertFalse(short_res.get_json()["counted_as_seen"])
+            self.assertNotIn(daily_before, short_res.get_json()["seen_counts"])
+
+            # 满 5 秒停留：计入已阅，但当天每日一诗仍锁定不变
+            full_res = client.post(
+                "/api/poetry/interaction",
+                data=json.dumps({
+                    "poem_id": daily_before,
+                    "action": "dwell",
+                    "details": {"dwell_seconds": 5, "source": "poetry_hall"},
+                }),
+                content_type="application/json",
+                headers=headers,
+            )
+            self.assertEqual(full_res.status_code, 200)
+            self.assertTrue(full_res.get_json()["counted_as_seen"])
+            self.assertEqual(full_res.get_json()["seen_counts"].get(daily_before), 1)
+
+            daily_after = client.get("/api/poetry/daily").get_json()["poem"]["id"]
+            self.assertEqual(daily_after, daily_before)
 
 
 if __name__ == "__main__":

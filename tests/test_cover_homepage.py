@@ -1,12 +1,18 @@
+import json
+import os
 import re
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from flask import session
 
 from app import create_app
 from app.auth import ADMIN_SESSION_KEY, CSRF_SESSION_KEY
-from app.database import Blog
+from app.database import Blog, DatabaseHelper
+import app.health_archive as health_archive_module
+from app.sqlite_store import SQLiteStore
 import app.routes as routes_module
 
 
@@ -326,6 +332,113 @@ class HomepageCoverRenderingTest(unittest.TestCase):
         self.assertIn("top: 50%;", cover_plus_strokes.group("body"))
         self.assertIn("left: 50%;", cover_plus_strokes.group("body"))
         self.assertIn("transform: translate(-50%, -50%);", cover_plus_strokes.group("body"))
+
+    def test_cover_physical_parts_and_inline_flip_menu_items(self):
+        blogs = [self.make_blog("featured", "最新文章")]
+
+        with self.app.test_request_context("/"):
+            anon_html = routes_module.init_index_with_blogs(blogs)
+
+        for cls in ("lamp-wash", "pull-light-mount", "bookmark-fold-ear", "bookmark-feather"):
+            self.assertIn(cls, anon_html)
+
+        with self.app.test_request_context("/"):
+            session[ADMIN_SESSION_KEY] = True
+            admin_html = routes_module.init_index_with_blogs(blogs)
+
+        for cls in ("lamp-wash", "pull-light-mount", "bookmark-fold-ear", "bookmark-feather", "home-cover-center", "home-cover-nav"):
+            self.assertIn(cls, admin_html)
+
+        nav_match = re.search(
+            r'<nav[^>]*class="[^"]*home-cover-nav[^"]*"[^>]*>(?P<body>.*?)</nav>',
+            admin_html,
+            re.S,
+        )
+        self.assertIsNotNone(nav_match)
+        nav_body = nav_match.group("body")
+        labels = re.findall(r'<button[^>]*role="menuitem"[^>]*>(.*?)</button>', nav_body, re.S)
+        self.assertEqual([item.strip() for item in labels], ["写作", "日记", "健身", "诗斋", "管理", "退出"])
+        for forbidden in ("体检", "浏览量", "点卡"):
+            self.assertNotIn(forbidden, nav_body)
+
+    def test_cover_nav_active_states_and_manage_subnav_across_routes(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_path = Path(tmp_dir)
+            db_path = tmp_path / "cover_nav_test.sqlite3"
+            secret_path = tmp_path / "dnf_secret.txt"
+            store = SQLiteStore(str(db_path), create=True)
+            real_helper = DatabaseHelper(store=store)
+
+            fixture_path = tmp_path / "health_checkups.json"
+            from tests.test_health import _build_synthetic_checkup_fixture as _build_sanitized_checkup_fixture
+            fixture_path.write_text(
+                json.dumps(_build_sanitized_checkup_fixture(), ensure_ascii=False),
+                encoding="utf-8",
+            )
+
+            orig_helper = routes_module.dbHelper
+            orig_health_path = health_archive_module.HEALTH_DATA_PATH
+            routes_module.dbHelper = real_helper
+            if not orig_health_path.exists():
+                health_archive_module.HEALTH_DATA_PATH = fixture_path
+
+            try:
+                with patch.dict(
+                    os.environ,
+                    {"BLOG_DB_PATH": str(db_path), "DNF_CARD_SECRET_PATH": str(secret_path)},
+                ):
+                    with self.app.test_client() as client:
+                        with client.session_transaction() as flask_session:
+                            flask_session[ADMIN_SESSION_KEY] = True
+
+                        for path in ("/fitness", "/health"):
+                            resp = client.get(path)
+                            self.assertEqual(resp.status_code, 200, path)
+                            html = resp.get_data(as_text=True)
+                            self.assertIn(
+                                'class="cover-nav-item is-current" onclick="navigateToFitness()">健身</button>',
+                                html,
+                            )
+
+                        expected_tabs = {
+                            "/manage": ('href="/manage"', "文章归档"),
+                            "/manage/views": ('href="/manage/views"', "浏览统计"),
+                            "/manage/dnf-cards": ('href="/manage/dnf-cards"', "扩展联动 · 点卡"),
+                        }
+                        for path, (href_frag, active_label) in expected_tabs.items():
+                            resp = client.get(path)
+                            self.assertEqual(resp.status_code, 200, path)
+                            html = resp.get_data(as_text=True)
+                            self.assertIn(
+                                'class="cover-nav-sub is-current" onclick="navigateToManage()">管理</button>',
+                                html,
+                            )
+                            self.assertIn('class="manage-subnav"', html)
+                            self.assertIn("文章归档", html)
+                            self.assertIn("浏览统计", html)
+                            self.assertIn("扩展联动 · 点卡", html)
+                            self.assertRegex(
+                                html,
+                                r'class="manage-subnav-link is-active"\s+' + re.escape(href_frag) + r'\s+aria-current="page"\s*>' + re.escape(active_label),
+                            )
+            finally:
+                routes_module.dbHelper = orig_helper
+                health_archive_module.HEALTH_DATA_PATH = orig_health_path
+
+    def test_css_contract_for_mobile_bookmark_open_and_home_cover_stacking(self):
+        css = (Path(__file__).resolve().parents[1] / "static" / "css" / "style.css").read_text(
+            encoding="utf-8"
+        )
+        home_cover = re.search(r"\.home-cover\s*\{(?P<body>[^}]*)\}", css, re.S)
+        self.assertIsNotNone(home_cover)
+        self.assertIn("position: relative;", home_cover.group("body"))
+        self.assertIn("z-index: 50;", home_cover.group("body"))
+        self.assertNotIn(".edit-page .home-cover", css)
+
+        self.assertIn(".detail-page .home-cover.is-bookmark-open .home-cover-main", css)
+        self.assertIn(".detail-page .home-cover.is-bookmark-open .home-cover-center", css)
+        self.assertIn(".diary-page .home-cover.is-bookmark-open .home-cover-main", css)
+        self.assertIn(".diary-page .home-cover.is-bookmark-open .home-cover-center", css)
 
 
 if __name__ == "__main__":

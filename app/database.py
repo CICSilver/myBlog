@@ -1001,6 +1001,10 @@ class DatabaseHelper:
         metrics.sort(key=lambda metric: metric.measured_date)
         return metrics
 
+    def get_all_body_metrics(self):
+        """get_body_metrics 的语义别名，供健康舱等模块统一调用。"""
+        return self.get_body_metrics()
+
     def save_body_metric(self, metric: BodyMetric):
         """写入某天的身体数据；只覆盖本次给出的字段，没给的保持原样。"""
         with self.db.transaction():

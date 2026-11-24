@@ -1,0 +1,488 @@
+{% extends "base.html" %}
+
+{% macro fmt_num(value) -%}{{ '%g' | format(value) }}{%- endmacro %}
+
+{% block title %}体检 | {{ site_name }}{% endblock %}
+{% block body_class %}health-page{% endblock %}
+
+{% block extra_head %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/health.css') }}?v=20261124-v2">
+{% endblock %}
+
+{% block site_header %}
+  {% set site_cover_title_id = "health-cover-title" %}
+  {% set site_cover_title_tag = "h1" %}
+  {% set site_cover_section_title = "体检" %}
+  {% set site_cover_menu_id = "health-admin-bookmark-menu" %}
+  {% set site_cover_note = "把流过的汗兑成血管里的清澈。" %}
+  {% include "_site_header.html" %}
+{% endblock %}
+
+{% block content %}
+  {% set compare_years = checkup.meta.compare_years or [] %}
+  {% set primary_lipid = checkup.lipid_charts[0] if checkup.lipid_charts else None %}
+  {% set primary_proof = checkup.lipid_reversal.vascular_proofs[0] if checkup.lipid_reversal.vascular_proofs else None %}
+  <main class="health-shell" aria-labelledby="health-page-title">
+    {# ---------- 顶部概览与双向胶囊互跳 ---------- #}
+    <section class="health-overview">
+      <div class="health-title-block">
+        <p class="section-label">Three-Year Checkup &amp; Body Recomp Cabin</p>
+        <h2 id="health-page-title">{{ checkup.meta.title }}</h2>
+        <p class="health-meta-note">
+          {% if compare_years %}
+            {% for yr in compare_years %}{{ yr.date | replace('-', '.') }} · {% endfor %}
+          {% elif checkup.meta.latest_date %}
+            {{ checkup.meta.latest_date | replace('-', '.') }} ·
+          {% endif %}
+          {{ checkup.meta.institution }}
+        </p>
+        <div class="health-nav-row">
+          <nav class="body-archive-switch" aria-label="身体归档视图切换">
+            <a class="body-archive-tab" href="{{ url_for('main.fitness') }}">训练日志</a>
+            <a class="body-archive-tab is-active" href="{{ url_for('main.health') }}" aria-current="page">体检档案</a>
+          </nav>
+          <span class="health-privacy-pill">仅管理员可见 · 医疗隐私归档</span>
+        </div>
+      </div>
+
+      <div class="health-kpis" aria-label="核心健康概览">
+        {% if primary_lipid %}
+          <div class="health-kpi">
+            <b class="is-optimal">{{ primary_lipid.latest_display }}<i>{{ primary_lipid.unit }}</i></b>
+            <span>{{ primary_lipid.name }} {{ primary_lipid.code }}{% if primary_lipid.badge %} ({{ primary_lipid.badge }}){% endif %}</span>
+          </div>
+        {% endif %}
+        {% if primary_proof %}
+          <div class="health-kpi">
+            <b class="is-optimal">{{ primary_proof.value }}</b>
+            <span>{{ primary_proof.label }}</span>
+          </div>
+        {% endif %}
+        <div class="health-kpi">
+          <b>{{ fmt_num(recomp.waist_current_cm) }}<i>cm</i></b>
+          <span>当前腰围 (基准 {{ fmt_num(recomp.waist_baseline_cm) }})</span>
+        </div>
+        <div class="health-kpi">
+          <b>{{ recomp.training_count }}<i>次</i></b>
+          <span>居家举铁打卡</span>
+        </div>
+      </div>
+    </section>
+
+    {# ---------- 板块一：居家举铁实证 · 血脂代谢大逆转 ---------- #}
+    <section class="health-section" aria-labelledby="health-lipid-title">
+      <div class="health-section-head">
+        <div>
+          <p class="section-label">{{ checkup.lipid_reversal.eyebrow }}</p>
+          <h2 id="health-lipid-title">{{ checkup.lipid_reversal.title }}</h2>
+        </div>
+        <span class="health-stamp">
+          {% if compare_years | length >= 2 %}
+            {{ compare_years[0].date[:4] }} — {{ compare_years[-1].date[:4] }} 历年实证
+          {% else %}
+            历年体检实证
+          {% endif %}
+        </span>
+      </div>
+
+      <p class="health-section-lead">{{ checkup.lipid_reversal.lead }}</p>
+
+      {% if checkup.lipid_reversal.kfc_stress_test %}
+        <div class="health-callout" role="note">
+          <span class="health-callout-tag">{{ checkup.lipid_reversal.stress_test_tag | default('饮食压力实测') }}</span>
+          <span>{{ checkup.lipid_reversal.kfc_stress_test }}</span>
+        </div>
+      {% endif %}
+
+      {# 四项血脂三年同屏分簇对比原生 SVG 图 #}
+      <figure class="health-overview-figure">
+        <div class="health-svg-scroll">
+          <svg class="health-overview-svg" viewBox="{{ checkup.lipid_overview_svg.viewbox }}" role="img"
+               aria-label="历年血脂四项（TG、LDL-C、HDL-C、TC）趋势分簇对比图">
+            <line class="health-svg-axis" x1="16" y1="{{ checkup.lipid_overview_svg.base_y }}"
+                  x2="944" y2="{{ checkup.lipid_overview_svg.base_y }}"></line>
+
+            {% for cluster in checkup.lipid_overview_svg.clusters %}
+              <g class="health-svg-cluster" data-code="{{ cluster.code }}">
+                <line class="health-svg-ref" x1="{{ cluster.left_x }}" y1="{{ cluster.ref_y }}"
+                      x2="{{ cluster.right_x }}" y2="{{ cluster.ref_y }}"></line>
+
+                {% for bar in cluster.bars %}
+                  {% if bar.path %}
+                    <path class="health-svg-bar is-{{ bar.flag }}" d="{{ bar.path }}"></path>
+                    <text class="health-svg-val is-{{ bar.flag }}" x="{{ bar.centre_x }}" y="{{ bar.label_y }}"
+                          text-anchor="middle">{{ bar.display }}</text>
+                  {% else %}
+                    <text class="health-svg-year" x="{{ bar.centre_x }}" y="{{ checkup.lipid_overview_svg.base_y - 8 }}"
+                          text-anchor="middle">未测</text>
+                  {% endif %}
+                  <text class="health-svg-year" x="{{ bar.centre_x }}" y="{{ checkup.lipid_overview_svg.base_y + 16 }}"
+                        text-anchor="middle">{{ bar.year }}</text>
+                {% endfor %}
+
+                {% if cluster.trend_line %}
+                  <path class="health-svg-trend" d="{{ cluster.trend_line }}"></path>
+                {% endif %}
+
+                <text class="health-svg-cluster-title" x="{{ cluster.centre_x }}"
+                      y="{{ checkup.lipid_overview_svg.base_y + 34 }}" text-anchor="middle">
+                  {{ cluster.name }} ({{ cluster.code }})
+                </text>
+                <text class="health-svg-cluster-sub" x="{{ cluster.centre_x }}"
+                      y="{{ checkup.lipid_overview_svg.base_y + 47 }}" text-anchor="middle">
+                  参考 {{ cluster.ref_text }} {{ cluster.unit }}
+                </text>
+              </g>
+            {% endfor %}
+          </svg>
+        </div>
+
+        <div class="health-legend-row">
+          <span class="health-legend-item"><i class="health-legend-swatch"></i>{% if compare_years | length >= 1 %}{{ compare_years[0].date[:7] | replace('-', '.') }} / {% endif %}常态基准</span>
+          <span class="health-legend-item"><i class="health-legend-swatch is-high"></i>{% if compare_years | length >= 2 %}{{ compare_years[1].date[:7] | replace('-', '.') }} {% endif %}越线/临界高值</span>
+          <span class="health-legend-item"><i class="health-legend-swatch is-optimal"></i>{% if compare_years | length >= 3 %}{{ compare_years[2].date | replace('-', '.') }} {% endif %}逆转达标</span>
+          <span class="health-legend-item"><i class="health-legend-swatch is-benign"></i>保护性指标改善</span>
+          <span class="health-legend-item"><i class="health-legend-dash"></i>各自独立参考阈值线</span>
+        </div>
+      </figure>
+
+      {# 四宫格独立量纲 SVG 趋势指标卡 #}
+      <div class="health-lipid-grid">
+        {% for item in checkup.lipid_charts %}
+          <article class="health-lipid-card{% if item.tone == 'accent' %} is-accent{% endif %}" data-lipid-card="{{ item.code }}">
+            <div class="health-lipid-top">
+              <div class="health-lipid-name">
+                <h3>{{ item.name }}<code>{{ item.code }}</code></h3>
+                <p>{{ item.subtitle }} · 参考 {{ item.ref_text }} {{ item.unit }}</p>
+              </div>
+              <div class="health-lipid-reading">
+                <strong>{{ item.latest_display }}</strong>
+                <span>{{ item.unit }}</span>
+              </div>
+            </div>
+
+            <svg class="health-mini-svg" viewBox="{{ item.viewbox }}" role="img"
+                 aria-label="{{ item.name }} 三年趋势图">
+              {% if item.safe_h > 0 %}
+                <rect class="health-mini-safe" x="{{ item.left_x }}" y="{{ item.safe_y }}"
+                      width="{{ item.right_x - item.left_x }}" height="{{ item.safe_h }}"></rect>
+              {% endif %}
+              {% if item.ref_y is not none %}
+                <line class="health-svg-ref" x1="{{ item.left_x }}" y1="{{ item.ref_y }}"
+                      x2="{{ item.right_x }}" y2="{{ item.ref_y }}"></line>
+              {% endif %}
+              {% if item.area_path %}
+                <path class="health-mini-area" d="{{ item.area_path }}"></path>
+              {% endif %}
+              {% if item.line_path %}
+                <path class="health-mini-line" d="{{ item.line_path }}"></path>
+              {% endif %}
+              {% for m in item.marks %}
+                {% if m.cy is not none %}
+                  <circle class="health-mini-dot is-{{ m.flag }}" cx="{{ m.cx }}" cy="{{ m.cy }}" r="4"></circle>
+                  <text class="health-svg-val is-{{ m.flag }}" x="{{ m.cx }}" y="{{ m.label_y }}"
+                        text-anchor="middle">{{ m.display }}</text>
+                {% else %}
+                  <text class="health-svg-year" x="{{ m.cx }}" y="{{ item.base_y - 18 }}"
+                        text-anchor="middle">未测</text>
+                {% endif %}
+                <text class="health-svg-year" x="{{ m.cx }}" y="{{ item.base_y + 16 }}"
+                      text-anchor="middle">{{ m.period }}</text>
+              {% endfor %}
+            </svg>
+
+            <div class="health-lipid-foot">
+              <div>
+                <span class="health-stamp{% if item.tone == 'accent' %} is-accent{% endif %}">{{ item.badge }}</span>
+              </div>
+              <p>{{ item.note }}</p>
+            </div>
+          </article>
+        {% endfor %}
+      </div>
+
+      {# 心血管硬核实证四联条 #}
+      <div class="health-proof-strip" aria-label="心血管影像与硬化评估">
+        {% for proof in checkup.lipid_reversal.vascular_proofs %}
+          <div class="health-proof-tile">
+            <span>{{ proof.label }}</span>
+            <strong>{{ proof.value }}</strong>
+            <em>{{ proof.ref }}</em>
+            <p>{{ proof.detail }}</p>
+          </div>
+        {% endfor %}
+      </div>
+    </section>
+
+    {# ---------- 板块二：与 /fitness 运动库实时联动的居家重塑实绩 ---------- #}
+    <section class="health-section" aria-labelledby="health-recomp-title" data-recomp-section>
+      <div class="health-section-head">
+        <div>
+          <p class="section-label">Live Workout &amp; Body Metrics Linkage</p>
+          <h2 id="health-recomp-title">居家单只哑铃重塑实绩 · 运动库实时联动</h2>
+        </div>
+        <a class="health-capsule-link" href="{{ url_for('main.fitness') }}">打开健身归档 →</a>
+      </div>
+
+      <p class="health-section-lead">
+        实时同步 SQLite 训练日志与晨起身体维度库：结合规律居家抗阻训练，跟踪腰围（<strong>{{ fmt_num(recomp.waist_baseline_cm) }}cm → {{ fmt_num(recomp.waist_current_cm) }}cm</strong>）与核心代谢指标{% if primary_lipid %}（{{ primary_lipid.name }} <strong>{{ primary_lipid.latest_display }} {{ primary_lipid.unit }}</strong>）{% endif %}的长期变化。
+      </p>
+
+      <div class="health-recomp-stats">
+        <div class="health-stat-box">
+          <span>累计实战训练</span>
+          <strong>{{ recomp.training_count }}<i>次</i></strong>
+          <em>{% if recomp.start_date %}自 {{ recomp.start_date }} 起{% else %}实时同步{% endif %} · 共 {{ recomp.total_sets }} 组</em>
+        </div>
+        <div class="health-stat-box">
+          <span>连续训练周</span>
+          <strong>{{ recomp.week_streak }}<i>周</i></strong>
+          <em>累计记录 {{ recomp.total_logs }} 天</em>
+        </div>
+        <div class="health-stat-box">
+          <span>累计举铁总容量</span>
+          <strong>{{ "{:,}".format(recomp.total_tonnage_kg) }}<i>kg</i></strong>
+          <em>已知负重累计搬运</em>
+        </div>
+        <div class="health-stat-box">
+          <span>空腹腰围重塑</span>
+          <strong>{{ fmt_num(recomp.waist_baseline_cm) }} → {{ fmt_num(recomp.waist_current_cm) }}<i>cm</i></strong>
+          <em>净缩减 {{ '%+g' | format(recomp.waist_delta_cm) }} cm</em>
+        </div>
+        <div class="health-stat-box">
+          <span>晨起空腹体重</span>
+          {% if recomp.weight_latest %}
+            <strong>{{ fmt_num(recomp.weight_latest.weight_kg) }}<i>kg</i></strong>
+            <em>
+              {% if recomp.weight_delta is not none %}较起步 {{ '%+g' | format(recomp.weight_delta) }} kg · {% endif %}体检穿衣 {{ checkup.meta.anthropometrics.checkup_weight_kg }} kg
+            </em>
+          {% else %}
+            <strong>{{ checkup.meta.anthropometrics.checkup_weight_kg or '—' }}<i>kg</i></strong>
+            <em>体检穿衣 {{ checkup.meta.anthropometrics.checkup_weight_kg or '—' }} kg</em>
+          {% endif %}
+        </div>
+      </div>
+
+      <div class="health-recomp-columns">
+        <div style="display: grid; gap: 16px;">
+          <div class="health-subcard">
+            <div class="health-subcard-head">
+              <h3>代表动作与负重里程碑</h3>
+              <span>实时提取自 workouts 库</span>
+            </div>
+            {% if recomp.strength_milestones %}
+              <div class="health-milestone-grid">
+                {% for ms in recomp.strength_milestones %}
+                  <div class="health-milestone-item">
+                    <span>{{ ms.name }}</span>
+                    <strong>{{ ms.highlight }}</strong>
+                    <em>{{ ms.meta }}</em>
+                  </div>
+                {% endfor %}
+              </div>
+            {% else %}
+              <p class="health-meta-note">暂未录入动作记录，前往训练页打卡后自动生成。</p>
+            {% endif %}
+          </div>
+
+          {% if recomp.body_chart %}
+            <div class="health-subcard" data-health-body-chart>
+              <div class="health-subcard-head">
+                <h3>空腹体重与腰围重塑曲线</h3>
+                <span>{{ recomp.body_chart.span_label }} · {{ recomp.body_chart.readings }} 次读数</span>
+              </div>
+              <div class="health-svg-scroll">
+                <svg class="health-body-svg" viewBox="{{ recomp.body_chart.viewbox }}" role="img"
+                     aria-label="居家重塑期空腹体重与腰围双轨变化曲线">
+                  {% for panel in recomp.body_chart.panels %}
+                    <g class="health-body-panel is-{{ panel.key }}">
+                      <circle class="health-body-key" cx="46" cy="{{ panel.title_y - 4 }}" r="3.5"></circle>
+                      <text class="health-body-label" x="56" y="{{ panel.title_y }}">
+                        {{ panel.label }}<tspan class="health-body-unit"> {{ panel.unit }}</tspan>
+                      </text>
+                      {% for line in panel.grid %}
+                        <line class="health-body-grid" x1="44" y1="{{ line.y }}" x2="1006" y2="{{ line.y }}"></line>
+                        <text class="health-body-tick" x="38" y="{{ line.y + 3.5 }}" text-anchor="end">{{ line.label }}</text>
+                      {% endfor %}
+                      {% if panel.path %}
+                        <path class="health-body-line" d="{{ panel.path }}"></path>
+                      {% endif %}
+                      {% for mark in panel.marks %}
+                        <circle class="health-body-dot" cx="{{ mark.x }}" cy="{{ mark.y }}" r="3.2"></circle>
+                      {% endfor %}
+                      <text class="health-body-peak" x="{{ panel.latest.x }}" y="{{ panel.latest_label_y }}"
+                            text-anchor="end">{{ panel.latest.text }} {{ panel.unit }}</text>
+                    </g>
+                  {% endfor %}
+                  {% for tick in recomp.body_chart.ticks %}
+                    <text class="health-body-tick" x="{{ tick.x }}" y="{{ recomp.body_chart.tick_y }}"
+                          text-anchor="middle">{{ tick.label }}</text>
+                  {% endfor %}
+                </svg>
+              </div>
+            </div>
+          {% endif %}
+        </div>
+
+        <div class="health-subcard">
+          <div class="health-subcard-head">
+            <h3>最近举铁打卡实录</h3>
+            <span>最新 {{ recomp.recent_sessions | length }} 场实战</span>
+          </div>
+          {% if recomp.recent_sessions %}
+            <ul class="health-recent-list">
+              {% for sess in recomp.recent_sessions %}
+                <li class="health-recent-item">
+                  <div class="health-recent-meta">
+                    <strong>{{ sess.short_date }} · {{ sess.weekday }} · {{ sess.day_type }}</strong>
+                    <span>
+                      {{ sess.sets }} 组
+                      {% if sess.volume %} · {{ sess.volume }} kg{% endif %}
+                      {% if sess.rpe %} · RPE {{ sess.rpe }}{% endif %}
+                    </span>
+                  </div>
+                  <div class="health-recent-moves">
+                    {% for brief in sess.briefs %}
+                      <span class="health-move-chip">{{ brief }}</span>
+                    {% endfor %}
+                  </div>
+                  {% if sess.note %}
+                    <p class="health-recent-note">{{ sess.note }}</p>
+                  {% endif %}
+                </li>
+              {% endfor %}
+            </ul>
+          {% else %}
+            <p class="health-meta-note">当前还没有训练打卡记录。</p>
+          {% endif %}
+        </div>
+      </div>
+    </section>
+
+    {# ---------- 板块三：核心盯防 · 泌尿护肾专卡与良性随访备忘 ---------- #}
+    <section class="health-section" aria-labelledby="health-watch-title">
+      <div class="health-section-head">
+        <div>
+          <p class="section-label">{{ checkup.watch_list.eyebrow }}</p>
+          <h2 id="health-watch-title">{{ checkup.watch_list.title }}</h2>
+        </div>
+        <span class="health-stamp is-seal">重点日常养护</span>
+      </div>
+
+      <article class="health-renal-card" aria-labelledby="health-renal-heading">
+        <div class="health-renal-head">
+          <h3 id="health-renal-heading">【{{ checkup.watch_list.renal_card.badge }}】{{ checkup.watch_list.renal_card.title }}</h3>
+          <span class="health-stamp is-seal">{{ checkup.watch_list.renal_card.tag | default('日常养护备忘') }}</span>
+        </div>
+
+        <div class="health-urine-pills" aria-label="本次尿检与超声安全指标">
+          {% for pill in checkup.watch_list.renal_card.urinalysis_badges %}
+            <span class="health-urine-pill">{{ pill }}</span>
+          {% endfor %}
+        </div>
+
+        <div class="health-timeline">
+          {% for row in checkup.watch_list.renal_card.history_timeline %}
+            <div class="health-timeline-row">
+              <strong>{{ row.time }}</strong>
+              <span>{{ row.event }}</span>
+            </div>
+          {% endfor %}
+        </div>
+
+        <div class="health-rules-grid">
+          {% for rule in checkup.watch_list.renal_card.daily_rules %}
+            <div class="health-rule-box">
+              <strong>{{ '%02d' % loop.index }} · {{ rule.title }}</strong>
+              <p>{{ rule.desc }}</p>
+            </div>
+          {% endfor %}
+        </div>
+      </article>
+
+      <div class="health-followup-grid">
+        {% for item in checkup.watch_list.benign_followups %}
+          <article class="health-followup-card">
+            <div>
+              <span class="health-stamp is-accent">{{ item.badge }}</span>
+            </div>
+            <h3>{{ item.title }}</h3>
+            <p><strong>影像所见：</strong>{{ item.finding }}</p>
+            <p><strong>随访计划：</strong>{{ item.plan }}</p>
+          </article>
+        {% endfor %}
+      </div>
+    </section>
+
+    {# ---------- 板块四：血糖、肝肾与全身防线全优矩阵 + 三年对比总表 ---------- #}
+    <section class="health-section" aria-labelledby="health-matrix-title">
+      <div class="health-section-head">
+        <div>
+          <p class="section-label">{{ checkup.defense_matrix.eyebrow }}</p>
+          <h2 id="health-matrix-title">{{ checkup.defense_matrix.title }}</h2>
+        </div>
+        <span class="health-stamp">全身核心防线全绿</span>
+      </div>
+
+      <p class="health-section-lead">{{ checkup.defense_matrix.lead }}</p>
+
+      <div class="health-matrix-grid">
+        {% for card in checkup.defense_matrix.cards %}
+          <article class="health-matrix-card">
+            <div class="health-matrix-top">
+              <div>
+                <p class="section-label">{{ card.category }}</p>
+                <h3>{{ card.title }}</h3>
+              </div>
+              <span class="health-stamp">{{ card.status }}</span>
+            </div>
+
+            <ul class="health-matrix-rows">
+              {% for m in card.metrics %}
+                <li>
+                  <span class="m-name">{{ m.name }}</span>
+                  <span class="m-val">
+                    {% if m.history %}<span class="m-hist">{{ m.history }}</span>{% endif %}
+                    <strong>{{ m.value }}</strong>{% if m.unit %} {{ m.unit }}{% endif %}
+                    <span class="m-ref">参考 {{ m.ref }}</span>
+                  </span>
+                </li>
+              {% endfor %}
+            </ul>
+
+            <p class="health-matrix-foot">{{ card.footnote }}</p>
+          </article>
+        {% endfor %}
+      </div>
+
+      <div class="health-table-wrap" aria-label="历年体检关键指标对照总表">
+        <table class="health-compare-table">
+          <thead>
+            <tr>
+              <th>检查项目</th>
+              <th>{{ compare_years[0].date[:7] | replace('-', '.') if compare_years | length >= 1 else '第一年' }}</th>
+              <th>{{ compare_years[1].date[:7] | replace('-', '.') if compare_years | length >= 2 else '第二年' }}</th>
+              <th>{{ compare_years[2].date | replace('-', '.') if compare_years | length >= 3 else '最新' }}</th>
+              <th>单位</th>
+              <th>参考范围</th>
+              <th>变化轨迹</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in checkup.defense_matrix.three_year_table %}
+              <tr>
+                <td><strong>{{ row.item }}</strong></td>
+                <td>{{ row.y2024 }}</td>
+                <td class="is-y2025">{{ row.y2025 }}</td>
+                <td class="is-y2026">{{ row.y2026 }}</td>
+                <td>{{ row.unit }}</td>
+                <td>{{ row.ref }}</td>
+                <td><span class="health-stamp{% if row.trend == '好脂垫高' %} is-accent{% endif %}">{{ row.trend }}</span></td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+{% endblock %}

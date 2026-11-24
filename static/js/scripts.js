@@ -55,6 +55,38 @@ function applyTheme(theme, shouldPersist = false) {
     updateThemeControls(nextTheme);
 }
 
+function triggerLampPullFeedback(button) {
+    if (!button || !button.classList.contains("cover-theme-toggle")) {
+        return;
+    }
+
+    if (button._pullResetTimer) {
+        window.clearTimeout(button._pullResetTimer);
+    }
+    button.classList.remove("is-pulled");
+    void button.offsetWidth;
+    button.classList.add("is-pulled");
+    button._pullResetTimer = window.setTimeout(() => {
+        button.classList.remove("is-pulled");
+        button._pullResetTimer = null;
+    }, 460);
+
+    const cover = button.closest(".home-cover");
+    const lampWash = cover ? cover.querySelector(".lamp-wash") : null;
+    if (lampWash) {
+        if (lampWash._flashTimer) {
+            window.clearTimeout(lampWash._flashTimer);
+        }
+        lampWash.classList.remove("is-flashing");
+        void lampWash.offsetWidth;
+        lampWash.classList.add("is-flashing");
+        lampWash._flashTimer = window.setTimeout(() => {
+            lampWash.classList.remove("is-flashing");
+            lampWash._flashTimer = null;
+        }, 460);
+    }
+}
+
 function initThemeToggle() {
     applyTheme(getStoredTheme() || document.documentElement.dataset.theme || getSystemTheme());
 
@@ -62,6 +94,7 @@ function initThemeToggle() {
         button.addEventListener("click", () => {
             const currentTheme = document.documentElement.dataset.theme === "dark" ? "dark" : "light";
             applyTheme(currentTheme === "dark" ? "light" : "dark", true);
+            triggerLampPullFeedback(button);
         });
     });
 
@@ -96,17 +129,31 @@ function initAdminBookmarkMenu() {
             return document.getElementById(menuId);
         }
 
+        const cover = trigger.closest(".home-cover");
+        if (cover) {
+            return cover.querySelector("[data-admin-bookmark-menu]");
+        }
+
         return trigger.parentElement ? trigger.parentElement.querySelector("[data-admin-bookmark-menu]") : null;
     }
 
-    function closeMenu(trigger) {
+    function setOpenState(trigger, shouldOpen) {
         const menu = getMenu(trigger);
         if (!menu) {
             return;
         }
 
-        menu.hidden = true;
-        trigger.setAttribute("aria-expanded", "false");
+        const cover = trigger.closest(".home-cover");
+        if (cover) {
+            cover.classList.toggle("is-bookmark-open", shouldOpen);
+        }
+
+        menu.hidden = !shouldOpen;
+        trigger.setAttribute("aria-expanded", shouldOpen ? "true" : "false");
+    }
+
+    function closeMenu(trigger) {
+        setOpenState(trigger, false);
     }
 
     function closeAllMenus(exceptTrigger = null) {
@@ -128,8 +175,7 @@ function initAdminBookmarkMenu() {
             const shouldOpen = trigger.getAttribute("aria-expanded") !== "true";
 
             closeAllMenus(trigger);
-            menu.hidden = !shouldOpen;
-            trigger.setAttribute("aria-expanded", shouldOpen ? "true" : "false");
+            setOpenState(trigger, shouldOpen);
         });
 
         menu.addEventListener("click", (event) => {
@@ -158,8 +204,16 @@ function navigateToDiary() {
     window.location.href = '/diary';
 }
 
+function navigateToPoetry() {
+    window.location.href = '/poetry';
+}
+
 function navigateToFitness() {
     window.location.href = '/fitness';
+}
+
+function navigateToHealth() {
+    window.location.href = '/health';
 }
 
 function navigateToManage() {

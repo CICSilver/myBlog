@@ -12,7 +12,7 @@ import secrets
 import threading
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Optional, Any, Tuple
 from contextlib import contextmanager
@@ -63,6 +63,12 @@ WEIGHT_DELTA_EXCERPT_LIKE = 1.0
 DEFAULT_GAMMA = 1.5           # 温度缩放系数 (γ=1.5)
 DEFAULT_EXPLORATION_RATE = 0.15 # 15% 探索余量
 MAX_INTERACTION_HISTORY = 1000  # 历史流水最多保留条数
+MAX_RECENT_SEEN = 200           # 近期浏览滑窗队列最多保留条数
+MIN_EFFECTIVE_DWELL_SECONDS = 5 # 有效停留降权最低秒数阈值
+EFFECTIVE_SEEN_SOURCE = "poetry_hall"  # 有效已阅来源标识（仅限诗斋沉浸页）
+SEEN_INTERACTION_ACTIONS = ("dwell", "view")
+SEEN_DECAY_LIKED = 0.55         # 已喜欢诗词复刷频次衰减底数
+SEEN_DECAY_NORMAL = 0.25        # 未喜欢诗词复刷频次衰减底数
 
 # 4D 维度系数
 DIMENSION_WEIGHTS = {
@@ -82,6 +88,112 @@ _cache_lock = threading.Lock()
 _poetry_manager_instance = None
 
 
+def _is_effective_seen_event(action: str, details: Optional[Dict[str, Any]] = None) -> bool:
+    """
+    判定交互事件是否构成有效已阅（仅诗斋沉浸页内停留 >= 5 秒的 dwell，
+    或显式携带足额 dwell_seconds 的 view）。
+    """
+    if action not in ("dwell", "view"):
+        return False
+    if not isinstance(details, dict):
+        return False
+
+    raw_dwell = details.get("dwell_seconds")
+    if isinstance(raw_dwell, bool):
+        return False
+    try:
+        dwell_seconds = float(raw_dwell)
+    except (TypeError, ValueError):
+        return False
+    if not math.isfinite(dwell_seconds) or dwell_seconds < MIN_EFFECTIVE_DWELL_SECONDS:
+        return False
+
+    source = details.get("source")
+    if source is not None:
+        source_str = str(source).strip()
+        if source_str and source_str != EFFECTIVE_SEEN_SOURCE:
+            return False
+
+    return True
+
+
+def _normalize_seen_state(data: Dict[str, Any]) -> Tuple[Dict[str, int], List[str]]:
+    """规范化 seen_counts、recent_seen_ids、seen_dates 与 daily_selection，并在缺失 seen_counts 键时安全迁移"""
+    had_seen_counts_key = "seen_counts" in data and isinstance(data.get("seen_counts"), dict)
+
+    raw_counts = data.get("seen_counts")
+    seen_counts: Dict[str, int] = {}
+    if isinstance(raw_counts, dict):
+        for k, v in raw_counts.items():
+            pid = str(k or "").strip()
+            if not pid:
+                continue
+            try:
+                cnt = int(v)
+            except (TypeError, ValueError):
+                continue
+            if cnt > 0:
+                seen_counts[pid] = cnt
+
+    raw_recent = data.get("recent_seen_ids")
+    recent_seen_ids: List[str] = []
+    if isinstance(raw_recent, list):
+        seen_in_list = set()
+        for item in reversed(raw_recent):
+            pid = str(item or "").strip()
+            if pid and pid not in seen_in_list:
+                seen_in_list.add(pid)
+                recent_seen_ids.append(pid)
+        recent_seen_ids.reverse()
+        if len(recent_seen_ids) > MAX_RECENT_SEEN:
+            recent_seen_ids = recent_seen_ids[-MAX_RECENT_SEEN:]
+
+    raw_seen_dates = data.get("seen_dates")
+    seen_dates: Dict[str, str] = {}
+    if isinstance(raw_seen_dates, dict):
+        for k, v in raw_seen_dates.items():
+            pid = str(k or "").strip()
+            d_val = v.strip() if isinstance(v, str) else ""
+            if pid and d_val:
+                seen_dates[pid] = d_val
+
+    raw_daily = data.get("daily_selection")
+    daily_selection: Optional[Dict[str, Any]] = None
+    if isinstance(raw_daily, dict):
+        ds_date = raw_daily.get("date").strip() if isinstance(raw_daily.get("date"), str) else ""
+        ds_pid = raw_daily.get("poem_id").strip() if isinstance(raw_daily.get("poem_id"), str) else ""
+        if ds_date and ds_pid:
+            daily_selection = dict(raw_daily)
+            daily_selection["date"] = ds_date
+            daily_selection["poem_id"] = ds_pid
+
+    history = data.get("interaction_history")
+    if not had_seen_counts_key and isinstance(history, list) and history:
+        migrated_recent: List[str] = []
+        for evt in history:
+            if not isinstance(evt, dict):
+                continue
+            if not _is_effective_seen_event(evt.get("action"), evt.get("details")):
+                continue
+            pid = str(evt.get("poem_id") or "").strip()
+            if not pid:
+                continue
+            seen_counts[pid] = seen_counts.get(pid, 0) + 1
+            if pid in migrated_recent:
+                migrated_recent.remove(pid)
+            migrated_recent.append(pid)
+        if len(migrated_recent) > MAX_RECENT_SEEN:
+            migrated_recent = migrated_recent[-MAX_RECENT_SEEN:]
+        if not recent_seen_ids:
+            recent_seen_ids = migrated_recent
+
+    data["seen_counts"] = seen_counts
+    data["recent_seen_ids"] = recent_seen_ids
+    data["seen_dates"] = seen_dates
+    data["daily_selection"] = daily_selection
+    return seen_counts, recent_seen_ids
+
+
 def get_empty_user_data() -> Dict[str, Any]:
     """生成合法的空用户偏好数据结构"""
     return {
@@ -90,7 +202,11 @@ def get_empty_user_data() -> Dict[str, Any]:
         "liked_poem_ids": [],
         "liked_excerpts": [],
         "tag_weights": {},
-        "interaction_history": []
+        "interaction_history": [],
+        "seen_counts": {},
+        "recent_seen_ids": [],
+        "seen_dates": {},
+        "daily_selection": None
     }
 
 
@@ -191,6 +307,11 @@ def load_user_data(user_data_path: Optional[str] = None) -> Dict[str, Any]:
                 data.setdefault("liked_excerpts", [])
                 data.setdefault("tag_weights", {})
                 data.setdefault("interaction_history", [])
+                _normalize_seen_state(data)
+                data.setdefault("seen_counts", {})
+                data.setdefault("recent_seen_ids", [])
+                data.setdefault("seen_dates", {})
+                data.setdefault("daily_selection", None)
                 return data
         except (json.JSONDecodeError, UnicodeDecodeError, ValueError) as e:
             logger.warning(f"Corrupted or invalid user data at {path}: {e}")
@@ -301,6 +422,186 @@ def _append_interaction_event(
         del history[:len(history) - MAX_INTERACTION_HISTORY]
 
 
+def _compute_probabilities_from_state(
+    all_poems: List[Dict[str, Any]],
+    user_data: Dict[str, Any],
+    tag_filter: Optional[Any] = None,
+    temperature: float = DEFAULT_GAMMA,
+    explore_prob: float = DEFAULT_EXPLORATION_RATE,
+    excluded_ids: Optional[List[str]] = None,
+    seen_counts: Optional[Dict[str, int]] = None,
+    recent_seen_ids: Optional[List[str]] = None,
+    weights: Optional[Dict[str, float]] = None
+) -> Dict[str, float]:
+    """
+    无锁纯计算函数：基于给定诗词列表与用户偏好状态计算推荐抽卡概率分布。
+    采用「未读优先不出现 + 全池刷完后滑窗避重与频次指数降权」策略。
+    """
+    if not all_poems:
+        return {}
+
+    candidates = all_poems
+    if tag_filter:
+        if isinstance(tag_filter, str):
+            candidates = [
+                p for p in all_poems
+                if tag_filter in p.get("tags", {}).values()
+            ]
+        elif isinstance(tag_filter, dict):
+            candidates = [
+                p for p in all_poems
+                if all(p.get("tags", {}).get(k) == v for k, v in tag_filter.items())
+            ]
+        if not candidates:
+            candidates = all_poems
+
+    excluded_set = set(excluded_ids or [])
+    filtered_candidates = [p for p in candidates if p.get("id") not in excluded_set]
+    if not filtered_candidates:
+        filtered_candidates = candidates
+
+    n = len(filtered_candidates)
+    if n == 1:
+        return {filtered_candidates[0]["id"]: 1.0}
+
+    tag_weights = weights if weights is not None else user_data.get("tag_weights", {})
+    liked_set = set(user_data.get("liked_poem_ids", []))
+    resolved_seen_counts = (
+        seen_counts if seen_counts is not None else user_data.get("seen_counts", {})
+    )
+    resolved_recent_seen = (
+        recent_seen_ids if recent_seen_ids is not None else user_data.get("recent_seen_ids", [])
+    )
+
+    unseen_candidates = [
+        p for p in filtered_candidates
+        if int(resolved_seen_counts.get(p.get("id"), 0) or 0) <= 0
+    ]
+    apply_decay = False
+    if unseen_candidates:
+        active_candidates = unseen_candidates
+    else:
+        candidate_ids = {p.get("id") for p in filtered_candidates}
+        recent_in_pool: List[str] = []
+        seen_in_recent = set()
+        for pid in reversed(resolved_recent_seen or []):
+            if pid in candidate_ids and pid not in seen_in_recent:
+                seen_in_recent.add(pid)
+                recent_in_pool.append(pid)
+        recent_in_pool.reverse()
+
+        window_k = min(len(recent_in_pool), (n - 1) // 2)
+        window_excluded = set(recent_in_pool[-window_k:]) if window_k > 0 else set()
+        active_candidates = [
+            p for p in filtered_candidates if p.get("id") not in window_excluded
+        ]
+        if not active_candidates:
+            active_candidates = list(filtered_candidates)
+        apply_decay = True
+
+    m = len(active_candidates)
+
+    scores: List[float] = []
+    for p in active_candidates:
+        s = 1.0
+        if p.get("is_handwritten"):
+            s += 0.5
+
+        p_tags = p.get("tags", {})
+        for dim, coef in DIMENSION_WEIGHTS.items():
+            t_val = p_tags.get(dim)
+            if t_val and t_val in tag_weights:
+                s += coef * float(tag_weights[t_val])
+
+        scores.append(s)
+
+    gamma = max(0.1, float(temperature))
+    scaled_scores = [gamma * s for s in scores]
+    max_scaled = max(scaled_scores)
+    exp_scores = [math.exp(s - max_scaled) for s in scaled_scores]
+    sum_exp = sum(exp_scores)
+    if sum_exp <= 0.0:
+        sum_exp = 1.0
+    softmax_probs = [z / sum_exp for z in exp_scores]
+
+    eps = max(0.0, min(1.0, float(explore_prob)))
+    uniform_p = 1.0 / m
+    blended = [
+        (1.0 - eps) * p + eps * uniform_p
+        for p in softmax_probs
+    ]
+
+    if apply_decay:
+        weighted: List[float] = []
+        for idx, p in enumerate(active_candidates):
+            pid = p.get("id")
+            sc = max(1, int(resolved_seen_counts.get(pid, 1) or 1))
+            base_decay = SEEN_DECAY_LIKED if pid in liked_set else SEEN_DECAY_NORMAL
+            weighted.append(blended[idx] * (base_decay ** sc))
+
+        total_p = sum(weighted)
+        if total_p <= 0.0:
+            log_weights: List[float] = []
+            for idx, p in enumerate(active_candidates):
+                pid = p.get("id")
+                sc = max(1, int(resolved_seen_counts.get(pid, 1) or 1))
+                base_decay = SEEN_DECAY_LIKED if pid in liked_set else SEEN_DECAY_NORMAL
+                lw = math.log(max(blended[idx], 1e-300)) + sc * math.log(base_decay)
+                log_weights.append(lw)
+            max_lw = max(log_weights)
+            weighted = [math.exp(lw - max_lw) for lw in log_weights]
+            total_p = sum(weighted) or 1.0
+        normalized = [w / total_p for w in weighted]
+    else:
+        total_p = sum(blended) or 1.0
+        normalized = [p / total_p for p in blended]
+
+    active_prob_map = {
+        active_candidates[i]["id"]: normalized[i]
+        for i in range(m)
+    }
+    return {
+        p["id"]: active_prob_map.get(p["id"], 0.0)
+        for p in filtered_candidates
+    }
+
+
+def _select_weighted_daily_poem(
+    poems: List[Dict[str, Any]],
+    data: Dict[str, Any],
+    target_date_obj: date,
+    excluded_ids: Optional[List[str]] = None
+) -> Optional[Dict[str, Any]]:
+    """根据用户偏好权重与有效已阅降权状态，使用日期确定性种子抽取每日一诗"""
+    if not poems:
+        return None
+    d_str = target_date_obj.isoformat()
+    probs = _compute_probabilities_from_state(
+        all_poems=poems,
+        user_data=data,
+        excluded_ids=excluded_ids
+    )
+    positive_items = [
+        (p["id"], probs[p["id"]])
+        for p in poems
+        if p.get("id") in probs and probs[p["id"]] > 0.0
+    ]
+    if not positive_items:
+        positive_items = [
+            (p["id"], probs.get(p["id"], 1.0))
+            for p in poems
+            if p.get("id") in probs
+        ]
+    if not positive_items:
+        return poems[0]
+
+    ids = [item[0] for item in positive_items]
+    weights = [item[1] for item in positive_items]
+    rng = random.Random(f"silver-poetry-daily-{d_str}")
+    selected_id = rng.choices(ids, weights=weights, k=1)[0]
+    return next((p for p in poems if p.get("id") == selected_id), poems[0])
+
+
 class PoetryManager:
     """诗词业务管理类：负责诗词读取、持久化、点赞圈点与推荐概率推演"""
 
@@ -319,7 +620,7 @@ class PoetryManager:
         return load_poems_dataset(self.poems_path)
 
     def get_all_poems(self) -> List[Dict[str, Any]]:
-        """获取全部 40 首精选正向诗词列表（严格排除 negative_anchors 负向校准样本）"""
+        """获取全部精选正向诗词列表（严格排除 negative_anchors 负向校准样本）"""
         dataset = self.get_dataset()
         return dataset.get("poems", [])
 
@@ -338,26 +639,125 @@ class PoetryManager:
         poems = self.get_all_poems()
         return next((p for p in poems if p.get("id") == poem_id), None)
 
-    def get_daily_poem(self) -> Optional[Dict[str, Any]]:
-        """根据当天公历日期哈希稳定选取每日一诗，确保全站当天一致且零随机晃动"""
+    @staticmethod
+    def _resolve_target_date(target_date: Optional[Any] = None) -> date:
+        if target_date is None:
+            return datetime.now().date()
+        if isinstance(target_date, datetime):
+            return target_date.date()
+        if isinstance(target_date, date):
+            return target_date
+        if isinstance(target_date, str):
+            cleaned = target_date.strip()
+            if not cleaned:
+                raise ValueError("日期字符串不能为空")
+            try:
+                return date.fromisoformat(cleaned)
+            except ValueError:
+                return datetime.fromisoformat(cleaned).date()
+        raise TypeError(f"不支持的日期类型: {type(target_date).__name__}")
+
+    def _ensure_today_daily_selection_in_data(
+        self,
+        data: Dict[str, Any],
+        today_date: Optional[Any] = None
+    ) -> Optional[Dict[str, Any]]:
+        """
+        在变更 seen_counts 或 tag_weights 之前，确保当天 daily_selection 已被锁定写入 data，
+        保证同一天内先浏览或点赞后，今日一诗依然稳稳锁定不变。
+        """
         poems = self.get_all_poems()
         if not poems:
             return None
-        today_str = datetime.now().strftime("%Y-%m-%d")
-        idx = int(hashlib.md5(today_str.encode("utf-8")).hexdigest(), 16) % len(poems)
-        return poems[idx]
+        d = self._resolve_target_date(today_date)
+        d_str = d.isoformat()
+        daily_sel = data.get("daily_selection")
+        if isinstance(daily_sel, dict) and daily_sel.get("date") == d_str:
+            existing_pid = daily_sel.get("poem_id")
+            matched = next((p for p in poems if p.get("id") == existing_pid), None)
+            if matched is not None:
+                return matched
+
+        excluded_ids = None
+        if isinstance(daily_sel, dict) and daily_sel.get("date") != d_str and len(poems) > 1:
+            prev_pid = daily_sel.get("poem_id")
+            if prev_pid:
+                excluded_ids = [prev_pid]
+
+        selected = _select_weighted_daily_poem(poems, data, d, excluded_ids=excluded_ids)
+        if selected is None:
+            return None
+        data["daily_selection"] = {
+            "date": d_str,
+            "poem_id": selected["id"],
+            "selected_at": datetime.now(timezone.utc).isoformat()
+        }
+        return selected
+
+    def get_daily_poem(self, target_date: Optional[Any] = None) -> Optional[Dict[str, Any]]:
+        """基于偏好权重、有效停留降权与当天锁定机制获取每日一诗"""
+        poems = self.get_all_poems()
+        if not poems:
+            return None
+        d = self._resolve_target_date(target_date)
+        d_str = d.isoformat()
+        today_d = self._resolve_target_date(None)
+        is_today = (d == today_d)
+
+        with safe_poetry_lock(self.lock_path):
+            file_exists = os.path.exists(self.user_data_path)
+            data = load_user_data(self.user_data_path)
+            daily_sel = data.get("daily_selection")
+
+            if isinstance(daily_sel, dict) and daily_sel.get("date") == d_str:
+                matched = next((p for p in poems if p.get("id") == daily_sel.get("poem_id")), None)
+                if matched is not None:
+                    return matched
+
+            excluded_ids = None
+            if isinstance(daily_sel, dict) and daily_sel.get("date") != d_str and len(poems) > 1:
+                prev_pid = daily_sel.get("poem_id")
+                is_next_day = False
+                prev_date_str = daily_sel.get("date")
+                if isinstance(prev_date_str, str) and prev_date_str.strip():
+                    try:
+                        prev_d = date.fromisoformat(prev_date_str.strip())
+                        is_next_day = ((d - prev_d).days == 1)
+                    except ValueError:
+                        is_next_day = False
+                if prev_pid and (is_today or is_next_day):
+                    excluded_ids = [prev_pid]
+
+            selected = _select_weighted_daily_poem(poems, data, d, excluded_ids=excluded_ids)
+            if selected is None:
+                return None
+
+            if is_today and file_exists:
+                data["daily_selection"] = {
+                    "date": d_str,
+                    "poem_id": selected["id"],
+                    "selected_at": datetime.now(timezone.utc).isoformat()
+                }
+                save_user_data(data, user_data_path=self.user_data_path, lock_path=self.lock_path)
+
+            return selected
 
     def get_user_preferences(self) -> Dict[str, Any]:
         """读取当前用户偏好与点赞数据"""
         with safe_poetry_lock(self.lock_path):
             data = load_user_data(self.user_data_path)
+            raw_daily = data.get("daily_selection")
             return {
                 "status": "success",
                 "version": data.get("version", 1),
                 "liked_poem_ids": list(data.get("liked_poem_ids", [])),
                 "liked_excerpts": list(data.get("liked_excerpts", [])),
                 "tag_weights": dict(data.get("tag_weights", {})),
-                "history_count": len(data.get("interaction_history", []))
+                "history_count": len(data.get("interaction_history", [])),
+                "seen_counts": dict(data.get("seen_counts", {})),
+                "recent_seen_ids": list(data.get("recent_seen_ids", [])),
+                "seen_dates": dict(data.get("seen_dates", {})),
+                "daily_selection": dict(raw_daily) if isinstance(raw_daily, dict) else None
             }
 
     def record_poem_like(
@@ -375,6 +775,7 @@ class PoetryManager:
 
         with safe_poetry_lock(self.lock_path):
             data = load_user_data(self.user_data_path)
+            self._ensure_today_daily_selection_in_data(data)
             liked_ids = list(data.get("liked_poem_ids", []))
             tag_weights = data.setdefault("tag_weights", {})
             delta = 0.0
@@ -448,6 +849,7 @@ class PoetryManager:
 
         with safe_poetry_lock(self.lock_path):
             data = load_user_data(self.user_data_path)
+            self._ensure_today_daily_selection_in_data(data)
             excerpts = data.setdefault("liked_excerpts", [])
             tag_weights = data.setdefault("tag_weights", {})
 
@@ -518,21 +920,33 @@ class PoetryManager:
         poem_id: str,
         action: str,
         tags: Optional[Dict[str, str]] = None,
-        details: Optional[Dict[str, Any]] = None
+        details: Optional[Dict[str, Any]] = None,
+        target_date: Optional[Any] = None
     ) -> Dict[str, Any]:
-        """记录翻卡与浏览行为流水"""
+        """记录交互行为流水；仅当满足诗斋有效停留 >= 5 秒条件且当日未计时才更新已读降权状态"""
         valid_actions = {
-            "view", "flip", "switch", "filter_tag",
+            "dwell", "view", "flip", "switch", "filter_tag",
             "like", "unlike", "excerpt_like", "excerpt_unlike"
         }
         if action not in valid_actions:
             raise ValueError(f"不支持的交互动作类型: {action}")
 
-        poem = self.get_poem_by_id(poem_id)
+        normalized_pid = poem_id.strip() if isinstance(poem_id, str) else ""
+        poem = self.get_poem_by_id(normalized_pid) if normalized_pid else None
         resolved_tags = tags or (poem.get("tags", {}) if poem else {})
+        is_effective = _is_effective_seen_event(action, details)
+        resolved_date = self._resolve_target_date(target_date)
+        today_str = resolved_date.isoformat()
 
         with safe_poetry_lock(self.lock_path):
             data = load_user_data(self.user_data_path)
+            if is_effective:
+                self._ensure_today_daily_selection_in_data(data, today_date=resolved_date)
+
+            seen_counts = dict(data.get("seen_counts", {}))
+            recent_seen_ids = list(data.get("recent_seen_ids", []))
+            seen_dates = dict(data.get("seen_dates", {}))
+
             _append_interaction_event(
                 data,
                 poem_id=poem_id,
@@ -540,12 +954,35 @@ class PoetryManager:
                 tags=resolved_tags,
                 details=details
             )
+
+            counted_as_seen = False
+            already_counted_today = False
+            if is_effective and normalized_pid:
+                if seen_dates.get(normalized_pid) == today_str:
+                    already_counted_today = True
+                else:
+                    seen_counts[normalized_pid] = int(seen_counts.get(normalized_pid, 0)) + 1
+                    recent_seen_ids = [pid for pid in recent_seen_ids if pid != normalized_pid]
+                    recent_seen_ids.append(normalized_pid)
+                    if len(recent_seen_ids) > MAX_RECENT_SEEN:
+                        recent_seen_ids = recent_seen_ids[-MAX_RECENT_SEEN:]
+                    seen_dates[normalized_pid] = today_str
+                    data["seen_counts"] = seen_counts
+                    data["recent_seen_ids"] = recent_seen_ids
+                    data["seen_dates"] = seen_dates
+                    counted_as_seen = True
+
             save_user_data(data, user_data_path=self.user_data_path, lock_path=self.lock_path)
             return {
                 "status": "success",
                 "recorded": True,
                 "action": action,
-                "poem_id": poem_id
+                "poem_id": poem_id,
+                "counted_as_seen": counted_as_seen,
+                "already_counted_today": already_counted_today,
+                "seen_counts": dict(seen_counts),
+                "recent_seen_ids": list(recent_seen_ids),
+                "seen_dates": dict(seen_dates)
             }
 
     def get_interaction_history(self) -> List[Dict[str, Any]]:
@@ -559,85 +996,35 @@ class PoetryManager:
         tag_filter: Optional[Any] = None,
         temperature: float = DEFAULT_GAMMA,
         explore_prob: float = DEFAULT_EXPLORATION_RATE,
-        excluded_ids: Optional[List[str]] = None
+        excluded_ids: Optional[List[str]] = None,
+        seen_counts: Optional[Dict[str, int]] = None,
+        recent_seen_ids: Optional[List[str]] = None,
+        poems: Optional[List[Dict[str, Any]]] = None,
+        weights: Optional[Dict[str, float]] = None
     ) -> Dict[str, float]:
         """
         计算每首诗词在当前偏好下的抽卡概率分布。
-        结合四维标签加权得分、Softmax 温度调节及探索余量，总和严格为 1.0。
+        采用「未读优先不出现 + 全池刷完后滑窗避重与频次指数降权」策略：
+        - 存在未读诗词时，仅在未读子集上分布概率（已读诗词概率置 0.0）；
+        - 全部候选已读时，排除近期滑窗内看过的 K 首并对剩余候选按频次指数衰减；
+        - 返回字典始终包含 filtered_candidates 全部键，概率总和严格为 1.0。
         """
         with safe_poetry_lock(self.lock_path):
-            all_poems = self.get_all_poems()
+            all_poems = poems if poems is not None else self.get_all_poems()
             if not all_poems:
                 return {}
-
-            # 标签过滤
-            candidates = all_poems
-            if tag_filter:
-                if isinstance(tag_filter, str):
-                    candidates = [
-                        p for p in all_poems
-                        if tag_filter in p.get("tags", {}).values()
-                    ]
-                elif isinstance(tag_filter, dict):
-                    candidates = [
-                        p for p in all_poems
-                        if all(p.get("tags", {}).get(k) == v for k, v in tag_filter.items())
-                    ]
-                if not candidates:
-                    candidates = all_poems
-
-            excluded_set = set(excluded_ids or [])
-            filtered_candidates = [p for p in candidates if p.get("id") not in excluded_set]
-            if not filtered_candidates:
-                filtered_candidates = candidates
-
-            n = len(filtered_candidates)
-            if n == 1:
-                return {filtered_candidates[0]["id"]: 1.0}
-
             user_data = load_user_data(self.user_data_path)
-            tag_weights = user_data.get("tag_weights", {})
-
-            # 计算打分
-            scores: List[float] = []
-            for p in filtered_candidates:
-                s = 1.0
-                if p.get("is_handwritten"):
-                    s += 0.5
-
-                p_tags = p.get("tags", {})
-                for dim, coef in DIMENSION_WEIGHTS.items():
-                    t_val = p_tags.get(dim)
-                    if t_val and t_val in tag_weights:
-                        s += coef * float(tag_weights[t_val])
-
-                scores.append(s)
-
-            # Softmax 温度缩放（数值防溢出减最大值）
-            gamma = max(0.1, float(temperature))
-            scaled_scores = [gamma * s for s in scores]
-            max_scaled = max(scaled_scores)
-            exp_scores = [math.exp(s - max_scaled) for s in scaled_scores]
-            sum_exp = sum(exp_scores)
-            if sum_exp <= 0.0:
-                sum_exp = 1.0
-            softmax_probs = [z / sum_exp for z in exp_scores]
-
-            # 融合探索余量
-            eps = max(0.0, min(1.0, float(explore_prob)))
-            uniform_p = 1.0 / n
-            blended = [
-                (1.0 - eps) * p + eps * uniform_p
-                for p in softmax_probs
-            ]
-
-            total_p = sum(blended)
-            normalized = [p / total_p for p in blended]
-
-            return {
-                filtered_candidates[i]["id"]: normalized[i]
-                for i in range(n)
-            }
+            return _compute_probabilities_from_state(
+                all_poems=all_poems,
+                user_data=user_data,
+                tag_filter=tag_filter,
+                temperature=temperature,
+                explore_prob=explore_prob,
+                excluded_ids=excluded_ids,
+                seen_counts=seen_counts,
+                recent_seen_ids=recent_seen_ids,
+                weights=weights
+            )
 
     def pick_next_poem(
         self,
@@ -646,10 +1033,12 @@ class PoetryManager:
         weights: Optional[Dict[str, float]] = None,
         temperature: float = DEFAULT_GAMMA,
         explore_prob: float = DEFAULT_EXPLORATION_RATE,
-        excluded_ids: Optional[List[str]] = None
+        excluded_ids: Optional[List[str]] = None,
+        seen_counts: Optional[Dict[str, int]] = None,
+        recent_seen_ids: Optional[List[str]] = None
     ) -> Optional[Dict[str, Any]]:
-        """基于 Softmax 偏好分布采样下一首诗词"""
-        all_poems = poems or self.get_all_poems()
+        """基于 Softmax 偏好分布与已读防重/降权策略采样下一首诗词"""
+        all_poems = poems if poems is not None else self.get_all_poems()
         if not all_poems:
             return None
 
@@ -657,13 +1046,21 @@ class PoetryManager:
             tag_filter=tag_filter,
             temperature=temperature,
             explore_prob=explore_prob,
-            excluded_ids=excluded_ids
+            excluded_ids=excluded_ids,
+            seen_counts=seen_counts,
+            recent_seen_ids=recent_seen_ids,
+            poems=poems,
+            weights=weights
         )
         if not probs:
             return random.choice(all_poems)
 
-        poem_ids = list(probs.keys())
-        prob_values = list(probs.values())
+        positive_items = [(pid, prob) for pid, prob in probs.items() if prob > 0.0]
+        if not positive_items:
+            positive_items = list(probs.items())
+
+        poem_ids = [item[0] for item in positive_items]
+        prob_values = [item[1] for item in positive_items]
         selected_id = random.choices(poem_ids, weights=prob_values, k=1)[0]
         return next((p for p in all_poems if p.get("id") == selected_id), all_poems[0])
 
@@ -773,11 +1170,12 @@ def record_interaction(
     action: str,
     tags: Optional[Dict[str, str]] = None,
     details: Optional[Dict[str, Any]] = None,
+    target_date: Optional[Any] = None,
     user_data_path: Optional[str] = None,
     lock_path: Optional[str] = None
 ) -> Dict[str, Any]:
     mgr = get_poetry_manager(user_data_path=user_data_path, lock_path=lock_path)
-    return mgr.record_interaction(poem_id, action, tags, details)
+    return mgr.record_interaction(poem_id, action, tags, details, target_date=target_date)
 
 
 def recalculate_tag_weights(
@@ -794,7 +1192,9 @@ def pick_next_poem(
     weights: Optional[Dict[str, float]] = None,
     temperature: float = DEFAULT_GAMMA,
     explore_prob: float = DEFAULT_EXPLORATION_RATE,
-    excluded_ids: Optional[List[str]] = None
+    excluded_ids: Optional[List[str]] = None,
+    seen_counts: Optional[Dict[str, int]] = None,
+    recent_seen_ids: Optional[List[str]] = None
 ) -> Optional[Dict[str, Any]]:
     mgr = get_poetry_manager()
     return mgr.pick_next_poem(
@@ -803,7 +1203,9 @@ def pick_next_poem(
         weights=weights,
         temperature=temperature,
         explore_prob=explore_prob,
-        excluded_ids=excluded_ids
+        excluded_ids=excluded_ids,
+        seen_counts=seen_counts,
+        recent_seen_ids=recent_seen_ids
     )
 
 
@@ -811,14 +1213,22 @@ def compute_recommendation_probabilities(
     tag_filter: Optional[Any] = None,
     temperature: float = DEFAULT_GAMMA,
     explore_prob: float = DEFAULT_EXPLORATION_RATE,
-    excluded_ids: Optional[List[str]] = None
+    excluded_ids: Optional[List[str]] = None,
+    seen_counts: Optional[Dict[str, int]] = None,
+    recent_seen_ids: Optional[List[str]] = None,
+    poems: Optional[List[Dict[str, Any]]] = None,
+    weights: Optional[Dict[str, float]] = None
 ) -> Dict[str, float]:
     mgr = get_poetry_manager()
     return mgr.compute_recommendation_probabilities(
         tag_filter=tag_filter,
         temperature=temperature,
         explore_prob=explore_prob,
-        excluded_ids=excluded_ids
+        excluded_ids=excluded_ids,
+        seen_counts=seen_counts,
+        recent_seen_ids=recent_seen_ids,
+        poems=poems,
+        weights=weights
     )
 
 
@@ -848,10 +1258,11 @@ def is_text_in_poem(
 
 
 def get_daily_poem(
+    target_date: Optional[Any] = None,
     poems_path: Optional[str] = None,
     user_data_path: Optional[str] = None,
     lock_path: Optional[str] = None
 ) -> Optional[Dict[str, Any]]:
     mgr = get_poetry_manager(poems_path=poems_path, user_data_path=user_data_path, lock_path=lock_path)
-    return mgr.get_daily_poem()
+    return mgr.get_daily_poem(target_date=target_date)
 

@@ -17,6 +17,9 @@
   </div>
 </section>
 
+{% set manage_active_tab = "posts" %}
+{% include "_manage_subnav.html" %}
+
 <section class="table-shell">
   <div class="table-toolbar">
     <a class="toolbar-button" href="{{ url_for('main.edit_blog') }}">写新文章</a>

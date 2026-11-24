@@ -13,6 +13,9 @@ def _env(name, default=None):
 BLOG_ADMIN_PASSWORD = _env("BLOG_ADMIN_PASSWORD")
 BLOG_ADMIN_PASSWORD_HASH = _env("BLOG_ADMIN_PASSWORD_HASH")
 BLOG_ADMIN_LOGIN_PATH = _env("BLOG_ADMIN_LOGIN_PATH", "/__silver-admin-login")
+BLOG_VISITOR_PASSWORD = _env("BLOG_VISITOR_PASSWORD")
+BLOG_VISITOR_PASSWORD_HASH = _env("BLOG_VISITOR_PASSWORD_HASH")
+BLOG_VISITOR_LOGIN_PATH = _env("BLOG_VISITOR_LOGIN_PATH", "/visitor-login")
 BLOG_SECRET_KEY = _env("BLOG_SECRET_KEY")
 BLOG_TRUST_PROXY_HEADERS = _env("BLOG_TRUST_PROXY_HEADERS", "false").lower() in (
     "1",
@@ -27,4 +30,6 @@ BLOG_TIMEZONE = _env("BLOG_TIMEZONE", "Asia/Shanghai")
 
 # Example literal local-only values:
 # BLOG_ADMIN_PASSWORD = "change-this-admin-password"
+# BLOG_VISITOR_PASSWORD = "change-this-visitor-password"
+# BLOG_VISITOR_PASSWORD_HASH = "scrypt:..."
 # BLOG_SECRET_KEY = "change-this-random-secret-key"

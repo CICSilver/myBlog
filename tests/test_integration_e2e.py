@@ -122,10 +122,10 @@ class RedesignIntegrationE2ETest(unittest.TestCase):
             detail_html = client.get("/2026/11/prose_tech_note").get_data(as_text=True)
             verse_html = client.get("/2026/10/zheguiling_autumn").get_data(as_text=True)
             cat_html = client.get("/categorized_blogs/%E5%AD%A4%E6%9C%AC%E6%9C%AD%E8%AE%B0").get_data(as_text=True)
-            poetry_html = client.get("/poetry").get_data(as_text=True)
 
             with client.session_transaction() as sess:
                 sess[ADMIN_SESSION_KEY] = True
+            poetry_html = client.get("/poetry").get_data(as_text=True)
             edit_html = client.get("/edit").get_data(as_text=True)
 
         for name, html in [

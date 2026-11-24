@@ -3,7 +3,22 @@
 {% set cover_section_title = site_cover_section_title | default("") %}
 {% set archive_note = site_cover_note | default("泥留鸿爪，旧游成文。") %}
 {% set admin_bookmark_menu_id = site_cover_menu_id | default("site-admin-bookmark-menu") %}
+{% set req_path = request.path if request is defined and request else "" %}
+{% if req_path.startswith("/edit") %}
+  {% set nav_active = "write" %}
+{% elif req_path.startswith("/diary") %}
+  {% set nav_active = "diary" %}
+{% elif req_path.startswith("/fitness") or req_path.startswith("/health") %}
+  {% set nav_active = "fitness" %}
+{% elif req_path.startswith("/poetry") %}
+  {% set nav_active = "poetry" %}
+{% elif req_path.startswith("/manage") %}
+  {% set nav_active = "manage" %}
+{% else %}
+  {% set nav_active = "" %}
+{% endif %}
 <header class="home-cover" aria-labelledby="{{ cover_title_id }}">
+  <div class="lamp-wash" aria-hidden="true"></div>
   <span class="home-cover-plum" aria-hidden="true"></span>
   <div class="home-cover-main">
     <a class="home-cover-brand" href="{{ url_for('main.index') }}">
@@ -18,9 +33,33 @@
       {% endif %}
     </a>
 
-    <div class="home-cover-note" aria-label="Archive Note">
-      <span aria-hidden="true">“</span>
-      <p>{{ archive_note }}</p>
+    <div class="home-cover-center">
+      <div class="home-cover-note" aria-label="Archive Note">
+        <span aria-hidden="true">“</span>
+        <p>{{ archive_note }}</p>
+      </div>
+
+      {% if current_admin_authenticated() %}
+        <nav
+          class="admin-bookmark-menu home-cover-nav"
+          id="{{ admin_bookmark_menu_id }}"
+          data-admin-bookmark-menu
+          role="menu"
+          aria-label="书签目录"
+          hidden
+        >
+          <button type="button" role="menuitem" class="cover-nav-item{% if nav_active == 'write' %} is-current{% endif %}" onclick="navigateToWriting()">写作</button>
+          <span class="cover-nav-dot" aria-hidden="true">·</span>
+          <button type="button" role="menuitem" class="cover-nav-item{% if nav_active == 'diary' %} is-current{% endif %}" onclick="navigateToDiary()">日记</button>
+          <span class="cover-nav-dot" aria-hidden="true">·</span>
+          <button type="button" role="menuitem" class="cover-nav-item{% if nav_active == 'fitness' %} is-current{% endif %}" onclick="navigateToFitness()">健身</button>
+          <span class="cover-nav-dot" aria-hidden="true">·</span>
+          <button type="button" role="menuitem" class="cover-nav-item{% if nav_active == 'poetry' %} is-current{% endif %}" onclick="navigateToPoetry()">诗斋</button>
+          <span class="cover-nav-pipe" aria-hidden="true"></span>
+          <button type="button" role="menuitem" class="cover-nav-sub{% if nav_active == 'manage' %} is-current{% endif %}" onclick="navigateToManage()">管理</button>
+          <button type="button" role="menuitem" class="cover-nav-sub" onclick="logout()">退出</button>
+        </nav>
+      {% endif %}
     </div>
 
     <div class="home-cover-controls">
@@ -32,7 +71,13 @@
         aria-pressed="false"
         title="切换到深色模式"
       >
-        <span class="pull-light-cord" aria-hidden="true"></span>
+        <span class="pull-light-cord" aria-hidden="true">
+          <span class="pull-light-mount" aria-hidden="true"></span>
+          <span class="pull-light-assembly" aria-hidden="true">
+            <span class="pull-light-chain" aria-hidden="true"></span>
+            <span class="pull-light-pull" aria-hidden="true"></span>
+          </span>
+        </span>
         <span class="visually-hidden" data-theme-toggle-label>切换主题</span>
       </button>
 

@@ -45,6 +45,7 @@ from app.auth import (
     validate_csrf_token,
 )
 from app.poetry import get_poetry_manager
+from app.health_archive import build_recomp_dashboard, load_health_checkups
 from app.excerpt import blog_sort_key, enrich_blog_entry, enrich_blog_list, format_blog_dates
 from app.diary_policy import diary_date, location_needs_retry, better_location
 from app.diary_metadata import fetch_diary_metadata
@@ -72,6 +73,9 @@ import math
 import os
 import re
 import secrets
+import urllib.error
+import urllib.parse
+import urllib.request
 from zoneinfo import ZoneInfo
 
 main = Blueprint('main', __name__)
@@ -821,6 +825,35 @@ def _body_metric_tiles(metrics, workouts):
     }
 
 
+# ========================= 私密体检与健康舱 =========================
+@main.route('/health', methods=['GET'])
+@login_required
+def health():
+    from flask import make_response
+    timezone = ZoneInfo(current_app.config["BLOG_TIMEZONE"])
+    today = diary_date(datetime.now(timezone))
+    checkup_data = load_health_checkups()
+    workouts = dbHelper.get_all_workouts()
+    get_metrics = getattr(dbHelper, "get_all_body_metrics", None) or getattr(dbHelper, "get_body_metrics", None)
+    metrics = get_metrics() if callable(get_metrics) else []
+    recomp = build_recomp_dashboard(
+        workouts,
+        metrics,
+        today,
+        anthropometrics=checkup_data.get("meta", {}).get("anthropometrics"),
+    )
+    response = make_response(render_template(
+        'health.html',
+        checkup=checkup_data,
+        recomp=recomp,
+        today_date=today.isoformat(),
+        today_weekday=DIARY_WEEKDAY_LABELS[today.weekday()],
+        **get_site_context(),
+    ))
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
+
+
 @main.route('/edit/cover', methods=['POST'])
 @login_required
 def upload_cover_image():
@@ -998,6 +1031,13 @@ def track_article_view():
 
 # =========================== 诗词翻卡与审美偏好沉淀 ===========================
 
+POETRY_SALON_UPSTREAM = "http://127.0.0.1:8905"
+
+
+def _get_poetry_salon_upstream():
+    return str(current_app.config.get("POETRY_SALON_UPSTREAM", POETRY_SALON_UPSTREAM)).rstrip("/")
+
+
 def _validate_poetry_csrf():
     expected = session.get(CSRF_SESSION_KEY) or session.get("_csrf_token")
     if expected:
@@ -1012,6 +1052,7 @@ def _validate_poetry_csrf():
 
 
 @main.route('/poetry')
+@login_required
 def poetry_hall():
     """独立诗斋沉浸页"""
     context = get_site_context()
@@ -1059,6 +1100,133 @@ def poetry_hall():
 {% endblock %}""",
             **context
         )
+
+
+@main.route('/api/poetry/daily', methods=['GET'])
+def get_poetry_daily():
+    """公开轻量只读接口：返回当天每日一诗"""
+    manager = get_poetry_manager()
+    poem_today = manager.get_daily_poem()
+    if poem_today is None:
+        return jsonify({"status": "error", "message": "未能加载诗词数据集文件"}), 500
+    return jsonify({
+        "status": "success",
+        "date": datetime.now().strftime("%Y-%m-%d"),
+        "poem": poem_today,
+    })
+
+
+@main.route('/api/poetry/salon/thread', methods=['GET'])
+@login_required
+def get_poetry_salon_thread():
+    """管理员专属：读取指定诗词的诗斋夜话线程记录（上游离线时优雅降级）"""
+    manager = get_poetry_manager()
+    poem_id = str(request.args.get("poem_id") or "").strip()
+    if not poem_id:
+        daily_poem = manager.get_daily_poem()
+        poem_id = str((daily_poem or {}).get("id") or "").strip()
+
+    poem = manager.get_poem_by_id(poem_id) if poem_id else None
+    if poem is None:
+        return jsonify({"status": "error", "message": "未找到指定的诗词"}), 404
+
+    upstream = _get_poetry_salon_upstream()
+    target_url = f"{upstream}/salon/thread?poem_id={urllib.parse.quote(poem_id)}"
+    job_id = str(request.args.get("job_id") or "").strip()
+    if job_id:
+        target_url = f"{target_url}&job_id={urllib.parse.quote(job_id)}"
+    req = urllib.request.Request(
+        target_url,
+        headers={"Accept": "application/json"},
+        method="GET",
+    )
+
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            raw_body = resp.read().decode("utf-8")
+            data = json.loads(raw_body)
+            return jsonify(data), 200
+    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError, ValueError, TypeError):
+        return jsonify({
+            "status": "success",
+            "poem_id": poem_id,
+            "messages": [],
+            "memory_count": 0,
+            "upstream_offline": True,
+        }), 200
+
+
+@main.route('/api/poetry/salon/chat', methods=['POST'])
+@login_required
+def post_poetry_salon_chat():
+    """管理员专属：转发诗斋夜话开场品鉴或互动消息到上游服务"""
+    _validate_poetry_csrf()
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"status": "error", "message": "请求体必须为合法 JSON 格式"}), 400
+
+    poem_id = str(payload.get("poem_id") or "").strip()
+    manager = get_poetry_manager()
+    poem = manager.get_poem_by_id(poem_id) if poem_id else None
+    if poem is None:
+        return jsonify({"status": "error", "message": "未找到指定的诗词"}), 404
+
+    mode = str(payload.get("mode") or "chat").strip()
+    if mode not in ("chat", "opening"):
+        return jsonify({"status": "error", "message": "mode 参数必须为 'chat' 或 'opening'"}), 400
+
+    prefs = manager.get_user_preferences()
+    upstream = _get_poetry_salon_upstream()
+
+    if mode == "opening":
+        target_url = f"{upstream}/salon/evening_opening"
+        forward_payload = {
+            "poem": poem,
+            "liked_poem_ids": prefs.get("liked_poem_ids", []),
+            "liked_excerpts": prefs.get("liked_excerpts", []),
+            "tag_weights": prefs.get("tag_weights", {}),
+            "force": False,
+            "is_scheduled_2030": False,
+        }
+    else:
+        raw_message = payload.get("message")
+        if not isinstance(raw_message, str) or not raw_message.strip():
+            return jsonify({"status": "error", "message": "夜话内容不能为空"}), 400
+        cleaned_message = raw_message.strip()
+        if len(cleaned_message) > 2000:
+            return jsonify({"status": "error", "message": "夜话内容不能超过 2000 字"}), 400
+        target_url = f"{upstream}/salon/chat"
+        forward_payload = {
+            "poem": poem,
+            "message": cleaned_message,
+            "liked_poem_ids": prefs.get("liked_poem_ids", []),
+            "liked_excerpts": prefs.get("liked_excerpts", []),
+            "tag_weights": prefs.get("tag_weights", {}),
+        }
+
+    if payload.get("async") is True:
+        forward_payload["async"] = True
+
+    req = urllib.request.Request(
+        target_url,
+        data=json.dumps(forward_payload, ensure_ascii=False).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json; charset=utf-8",
+            "Accept": "application/json",
+        },
+        method="POST",
+    )
+
+    try:
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            raw_body = resp.read().decode("utf-8")
+            data = json.loads(raw_body)
+            return jsonify(data), 200
+    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError, ValueError, TypeError):
+        return jsonify({
+            "status": "error",
+            "message": "诗斋茶炉暂未生火，请稍后再试",
+        }), 502
 
 
 @main.route('/api/poetry/dataset', methods=['GET'])
@@ -1208,7 +1376,7 @@ def post_poetry_excerpt_like():
 
 @main.route('/api/poetry/interaction', methods=['POST'])
 def post_poetry_interaction():
-    """记录用户翻卡、换一首及浏览行为流水（双轨鉴权：访客不落盘）"""
+    """记录用户翻卡、有效停留及浏览行为流水（双轨鉴权：访客不落盘）"""
     _validate_poetry_csrf()
     payload = request.get_json(silent=True)
     if not isinstance(payload, dict):
@@ -1220,11 +1388,15 @@ def post_poetry_interaction():
 
     action = str(payload.get("action") or "").strip()
     valid_actions = {
-        "view", "flip", "switch", "filter_tag",
+        "dwell", "view", "flip", "switch", "filter_tag",
         "like", "unlike", "excerpt_like", "excerpt_unlike"
     }
     if action not in valid_actions:
         return jsonify({"status": "error", "message": "不支持的交互动作类型"}), 400
+
+    details = payload.get("details")
+    if details is not None and not isinstance(details, dict):
+        return jsonify({"status": "error", "message": "details 字段必须为对象类型"}), 400
 
     is_admin = bool(current_admin_authenticated())
     allow_anonymous_write = current_app.config.get("POETRY_ALLOW_ANONYMOUS_WRITE") is True
@@ -1239,7 +1411,6 @@ def post_poetry_interaction():
 
     manager = get_poetry_manager()
     tags = payload.get("tags")
-    details = payload.get("details")
 
     try:
         result = manager.record_interaction(poem_id=poem_id, action=action, tags=tags, details=details)
@@ -1260,6 +1431,24 @@ def blog_manage():
     """
     blogs = dbHelper.get_all_blogs()
     return render_template('manage.html', blogs=blogs, **get_site_context())
+
+@main.route('/manage/dnf-cards')
+@login_required
+def manage_dnf_cards():
+    """
+    阿拉德自律点卡中心（仅管理员可见，纯只读签发）
+    """
+    from app.dnf_cards import get_cards_dashboard
+    dashboard = get_cards_dashboard()
+    return render_template('dnf_cards.html', dashboard=dashboard, **get_site_context())
+
+
+@main.route('/manage/dnf-cards.json')
+@login_required
+def manage_dnf_cards_json():
+    from app.dnf_cards import get_cards_dashboard
+    return jsonify(get_cards_dashboard())
+
 
 @main.route('/manage/views')
 @login_required

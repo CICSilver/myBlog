@@ -11,13 +11,12 @@
       <p class="section-label">Daily Verse</p>
       <h2 class="poetry-side-title" id="sidebar-poetry-title">今日诗笺</h2>
     </div>
-    <button class="poetry-text-btn" id="sidebarSwitchBtn" type="button">换一阕</button>
   </div>
 
   <div class="poetry-flip-stage">
     <div class="poetry-flip-grid" id="sidebarCardInner">
 
-      <!-- 正面：词眼素笺（初始状态，绝不放直接入诗斋按钮） -->
+      {# 正面：词眼素笺（初始状态，绝不放直接入诗斋按钮） #}
       <div class="poetry-flip-face is-front">
         <div class="poetry-side-paper" data-side-flip-trigger title="点击翻阅全篇">
           <blockquote class="poetry-side-quote" id="sidebarQuoteLines">
@@ -60,7 +59,7 @@
         </div>
       </div>
 
-      <!-- 背面：全篇精排（无赏析，翻开后才提供「入诗斋 →」按钮） -->
+      {# 背面：全篇精排（无赏析，翻开后才提供「入诗斋 →」按钮） #}
       <div class="poetry-flip-face is-back">
         <div class="poetry-side-paper" data-side-flip-trigger title="点击收起">
           <div class="poetry-side-back-head">
@@ -102,7 +101,9 @@
             <button class="poetry-text-btn" id="sidebarFlipBackBtn" type="button">收起</button>
           </div>
           <div class="poetry-side-foot-right">
-            <a class="entry-link poetry-enter-hall-link" id="sidebarEnterHallLink" href="{{ url_for('main.poetry_hall', poem=(poem_today.id if poem_today else 'poem_01')) }}">入诗斋 →</a>
+            {% if current_admin_authenticated() %}
+              <a class="entry-link poetry-enter-hall-link" id="sidebarEnterHallLink" href="{{ url_for('main.poetry_hall', poem=(poem_today.id if poem_today else 'poem_01')) }}">入诗斋 →</a>
+            {% endif %}
           </div>
         </div>
       </div>

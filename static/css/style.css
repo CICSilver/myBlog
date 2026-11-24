@@ -555,6 +555,46 @@ html[data-theme="light"] .home-cover-plum {
     pointer-events: none;
 }
 
+.lamp-wash {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    border-radius: inherit;
+    background: radial-gradient(
+        ellipse 62% 110% at 88% 8%,
+        rgba(255, 206, 138, 0.34),
+        rgba(232, 152, 82, 0.14) 48%,
+        transparent 76%
+    );
+    opacity: 0;
+    pointer-events: none;
+}
+
+html[data-theme="light"] .lamp-wash {
+    background: radial-gradient(
+        ellipse 62% 110% at 88% 8%,
+        rgba(255, 224, 168, 0.48),
+        rgba(222, 148, 76, 0.18) 48%,
+        transparent 76%
+    );
+}
+
+.lamp-wash.is-flashing {
+    animation: lamp-wash-flash 0.46s ease-out both;
+}
+
+@keyframes lamp-wash-flash {
+    0% {
+        opacity: 0;
+    }
+    28% {
+        opacity: 1;
+    }
+    100% {
+        opacity: 0;
+    }
+}
+
 .home-cover-main {
     position: relative;
     z-index: 3;
@@ -596,15 +636,33 @@ html[data-theme="light"] .home-cover-plum {
     overflow-wrap: anywhere;
 }
 
+.home-cover-center {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 0;
+    min-height: 52px;
+}
+
 .home-cover-note {
     display: flex;
     align-items: center;
-    justify-self: center;
+    justify-content: center;
     gap: 12px;
     min-width: 0;
     max-width: 560px;
     padding: 0 18px 0 4px;
     text-align: center;
+    transition:
+        opacity 0.28s ease,
+        transform 0.28s ease;
+}
+
+.home-cover.is-bookmark-open .home-cover-note {
+    opacity: 0;
+    transform: translateY(-12px);
+    pointer-events: none;
 }
 
 .home-cover-note span,
@@ -632,6 +690,142 @@ html[data-theme="dark"] .home-cover-note .quote-mark {
     text-shadow: none;
 }
 
+/* 方式 3：封面题记原地翻面目录 */
+.home-cover-nav {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 6px 10px;
+    padding: 4px 8px;
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transform: translateY(12px);
+    transition:
+        opacity 0.28s ease,
+        transform 0.28s ease,
+        visibility 0.28s ease;
+}
+
+.home-cover-nav[hidden] {
+    display: flex;
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transform: translateY(12px);
+}
+
+.home-cover.is-bookmark-open .home-cover-nav {
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+    transform: translateY(0);
+}
+
+.home-cover-nav .cover-nav-item,
+.home-cover-nav .cover-nav-sub {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 32px;
+    padding: 2px 6px 4px;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    font-family: var(--font-display);
+    letter-spacing: 0.08em;
+    cursor: pointer;
+    transition:
+        color 0.2s ease,
+        background-color 0.2s ease,
+        transform 0.16s ease;
+}
+
+.home-cover-nav .cover-nav-item {
+    color: var(--cover-ink);
+    font-size: 1.04rem;
+    font-weight: 600;
+}
+
+.home-cover-nav .cover-nav-sub {
+    color: var(--cover-muted);
+    font-size: 0.88rem;
+    font-weight: 500;
+}
+
+.home-cover-nav .cover-nav-item:hover,
+.home-cover-nav .cover-nav-item:focus-visible {
+    outline: none;
+    background: rgba(212, 146, 99, 0.12);
+    color: #ffd0a0;
+}
+
+.home-cover-nav .cover-nav-sub:hover,
+.home-cover-nav .cover-nav-sub:focus-visible {
+    outline: none;
+    background: rgba(212, 146, 99, 0.1);
+    color: var(--cover-ink);
+}
+
+html[data-theme="light"] .home-cover-nav .cover-nav-item:hover,
+html[data-theme="light"] .home-cover-nav .cover-nav-item:focus-visible {
+    background: rgba(158, 85, 45, 0.1);
+    color: #844320;
+}
+
+html[data-theme="light"] .home-cover-nav .cover-nav-sub:hover,
+html[data-theme="light"] .home-cover-nav .cover-nav-sub:focus-visible {
+    background: rgba(158, 85, 45, 0.08);
+    color: #4b2816;
+}
+
+.home-cover-nav .cover-nav-item.is-current,
+.home-cover-nav .cover-nav-sub.is-current {
+    color: #f3c68a;
+}
+
+html[data-theme="light"] .home-cover-nav .cover-nav-item.is-current,
+html[data-theme="light"] .home-cover-nav .cover-nav-sub.is-current {
+    color: #a63d2f;
+}
+
+.home-cover-nav .cover-nav-item.is-current::after,
+.home-cover-nav .cover-nav-sub.is-current::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    bottom: 0;
+    width: 18px;
+    height: 2px;
+    border-radius: 999px;
+    background: #eab082;
+    transform: translateX(-50%);
+}
+
+html[data-theme="light"] .home-cover-nav .cover-nav-item.is-current::after,
+html[data-theme="light"] .home-cover-nav .cover-nav-sub.is-current::after {
+    background: #a63d2f;
+}
+
+.cover-nav-dot {
+    color: var(--cover-muted);
+    font-size: 0.9rem;
+    opacity: 0.55;
+    user-select: none;
+}
+
+.cover-nav-pipe {
+    width: 1px;
+    height: 15px;
+    margin: 0 4px;
+    background: var(--cover-line-soft);
+    flex: 0 0 auto;
+}
+
 .home-cover-controls {
     display: inline-flex;
     align-self: stretch;
@@ -642,20 +836,24 @@ html[data-theme="dark"] .home-cover-note .quote-mark {
     padding-right: 4px;
 }
 
+/* 左侧复古台灯拉绳 */
 .cover-theme-toggle {
-    width: 26px;
-    height: 74px;
-    margin-top: -10px;
+    position: relative;
+    width: 30px;
+    height: 82px;
+    margin-top: -13px;
+    padding: 0;
     border: none;
     border-radius: 0;
     background: transparent;
     color: var(--cover-muted);
     box-shadow: none;
+    cursor: pointer;
 }
 
 .cover-theme-toggle:hover {
     background: transparent;
-    transform: translateY(1px);
+    transform: none;
 }
 
 .cover-theme-toggle:focus-visible {
@@ -669,66 +867,136 @@ html[data-theme="dark"] .home-cover-note .quote-mark {
 
 .pull-light-cord {
     position: relative;
-    display: block;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
     width: 100%;
     height: 100%;
 }
 
-.pull-light-cord::before {
-    content: "";
-    position: absolute;
-    top: 0;
-    left: 50%;
-    width: 1px;
-    height: 54px;
-    background: linear-gradient(180deg, rgba(240, 176, 115, 0.12), rgba(240, 176, 115, 0.76));
-    transform: translateX(-50%);
+.pull-light-mount {
+    position: relative;
+    z-index: 2;
+    width: 14px;
+    height: 6px;
+    border: 1px solid rgba(232, 173, 114, 0.55);
+    border-top: none;
+    border-bottom-color: rgba(110, 62, 30, 0.7);
+    border-radius: 1px 1px 7px 7px;
+    background: linear-gradient(180deg, #8f532c 0%, #dfab72 48%, #5b3117 100%);
+    box-shadow:
+        inset 0 1px 1px rgba(255, 240, 212, 0.35),
+        0 2px 4px rgba(0, 0, 0, 0.34);
 }
 
-.pull-light-cord::after {
-    content: "";
-    position: absolute;
-    top: 50px;
-    left: 50%;
-    width: 9px;
-    height: 14px;
-    border: 1px solid rgba(240, 176, 115, 0.64);
+html[data-theme="light"] .pull-light-mount {
+    border-color: rgba(145, 85, 44, 0.65);
+    background: linear-gradient(180deg, #d79c64 0%, #985b33 70%, #6d3d1f 100%);
+    box-shadow:
+        inset 0 1px 1px rgba(255, 248, 232, 0.55),
+        0 2px 4px rgba(102, 62, 30, 0.2);
+}
+
+.pull-light-assembly {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    transform-origin: top center;
+    transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.cover-theme-toggle:hover .pull-light-assembly {
+    transform: translateY(2px);
+}
+
+.cover-theme-toggle.is-pulled .pull-light-assembly {
+    animation: pull-cord-bounce 0.44s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes pull-cord-bounce {
+    0% {
+        transform: translateY(0);
+    }
+    38% {
+        transform: translateY(9px);
+    }
+    72% {
+        transform: translateY(-1px);
+    }
+    100% {
+        transform: translateY(0);
+    }
+}
+
+.pull-light-chain {
+    width: 3px;
+    height: 46px;
+    background: repeating-linear-gradient(
+        180deg,
+        #e8b882 0px,
+        #e8b882 2px,
+        #7f4926 2px,
+        #7f4926 4px
+    );
     border-radius: 999px;
-    background: linear-gradient(180deg, #b76e3c, #6d391f);
+    opacity: 0.9;
+}
+
+html[data-theme="light"] .pull-light-chain {
+    background: repeating-linear-gradient(
+        180deg,
+        #be7f4c 0px,
+        #be7f4c 2px,
+        #6d3f20 2px,
+        #6d3f20 4px
+    );
+}
+
+.pull-light-pull {
+    position: relative;
+    width: 11px;
+    height: 16px;
+    margin-top: 2px;
+    border: 1px solid rgba(244, 188, 126, 0.72);
+    border-radius: 4px 4px 7px 7px;
+    background: linear-gradient(180deg, #ebb279 0%, #9b582e 58%, #5e3117 100%);
     box-shadow:
-        inset 0 1px 2px rgba(255, 224, 180, 0.22),
-        0 7px 12px rgba(0, 0, 0, 0.32);
-    transform: translateX(-50%);
+        inset 0 1px 2px rgba(255, 240, 212, 0.35),
+        0 6px 10px rgba(0, 0, 0, 0.35);
     transition:
-        background-color 0.2s ease,
-        box-shadow 0.2s ease,
-        transform 0.2s ease;
+        box-shadow 0.25s ease,
+        background 0.25s ease;
 }
 
-.cover-theme-toggle[data-theme-state="dark"] .pull-light-cord::after {
-    background: linear-gradient(180deg, #efb07a, #9a552d);
+.pull-light-pull::before {
+    content: "";
+    position: absolute;
+    top: -4px;
+    left: 50%;
+    width: 5px;
+    height: 4px;
+    border: 1px solid rgba(238, 180, 118, 0.8);
+    border-radius: 999px;
+    transform: translateX(-50%);
+}
+
+.cover-theme-toggle[data-theme-state="dark"] .pull-light-pull {
+    background: linear-gradient(180deg, #f7c78f 0%, #c0743f 60%, #7d421e 100%);
     box-shadow:
-        inset 0 1px 2px rgba(255, 239, 213, 0.28),
-        0 0 12px rgba(239, 176, 122, 0.2),
-        0 7px 12px rgba(0, 0, 0, 0.32);
+        inset 0 1px 2px rgba(255, 245, 224, 0.5),
+        0 0 14px rgba(247, 190, 120, 0.45),
+        0 6px 12px rgba(0, 0, 0, 0.34);
 }
 
-.cover-theme-toggle:active .pull-light-cord::after {
-    transform: translate(-50%, 3px);
-}
-
-html[data-theme="light"] .pull-light-cord::before {
-    background: linear-gradient(180deg, rgba(133, 75, 38, 0.22), rgba(133, 75, 38, 0.72));
-}
-
-html[data-theme="light"] .pull-light-cord::after {
-    border-color: rgba(139, 78, 39, 0.58);
-    background: linear-gradient(180deg, #c98855, #8c4e2a);
+html[data-theme="light"] .pull-light-pull {
+    border-color: rgba(139, 78, 39, 0.62);
+    background: linear-gradient(180deg, #d3945d 0%, #96572f 64%, #6a391b 100%);
     box-shadow:
-        inset 0 1px 2px rgba(255, 245, 226, 0.42),
-        0 6px 10px rgba(119, 71, 35, 0.22);
+        inset 0 1px 2px rgba(255, 245, 226, 0.48),
+        0 5px 10px rgba(119, 71, 35, 0.24);
 }
 
+/* 右侧顶边翻折皮革/宣纸书签带 */
 .admin-bookmark {
     position: relative;
     display: inline-flex;
@@ -738,13 +1006,15 @@ html[data-theme="light"] .pull-light-cord::after {
 .admin-bookmark-trigger {
     position: relative;
     display: inline-flex;
-    align-items: flex-start;
-    justify-content: center;
-    width: 32px;
-    height: 76px;
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-start;
+    width: 34px;
+    height: auto;
+    margin-top: -19px;
     padding: 0;
     border: none;
-    border-radius: 0 0 14px 14px;
+    border-radius: 0;
     background: transparent;
     color: var(--accent-strong);
     cursor: pointer;
@@ -752,140 +1022,170 @@ html[data-theme="light"] .pull-light-cord::after {
 
 .admin-bookmark-trigger:focus-visible {
     outline: none;
-    box-shadow: var(--focus-ring);
+}
+
+.admin-bookmark-trigger:focus-visible .bookmark-drop {
+    filter: drop-shadow(0 0 8px rgba(234, 176, 130, 0.55));
 }
 
 .admin-bookmark-trigger.is-login {
     text-decoration: none;
 }
 
-.bookmark-icon {
+.bookmark-fold-ear {
+    position: relative;
+    z-index: 2;
     display: block;
-    width: 32px;
-    height: 76px;
-    background: url("../images/archive-bookmark.png") center top / contain no-repeat;
-    filter: drop-shadow(0 10px 12px rgba(0, 0, 0, 0.28));
-    transform-origin: top center;
-    transition:
-        filter 0.2s ease,
-        transform 0.2s ease;
+    width: 30px;
+    height: 6px;
+    border-radius: 5px 5px 0 0;
+    background: linear-gradient(180deg, #3c2113 0%, #7d4728 55%, #3a1f12 100%);
+    box-shadow:
+        inset 0 1px 1px rgba(255, 214, 170, 0.24),
+        0 -1px 3px rgba(0, 0, 0, 0.24);
+    pointer-events: none;
+}
+
+.bookmark-fold-ear::before,
+.bookmark-fold-ear::after {
+    content: "";
+    position: absolute;
+    bottom: 0;
+    width: 0;
+    height: 0;
+    border-style: solid;
+    pointer-events: none;
+}
+
+.bookmark-fold-ear::before {
+    left: -4px;
+    border-width: 0 0 4px 4px;
+    border-color: transparent transparent #23120a transparent;
+}
+
+.bookmark-fold-ear::after {
+    right: -4px;
+    border-width: 4px 0 0 4px;
+    border-color: transparent transparent transparent #23120a;
+}
+
+html[data-theme="light"] .bookmark-fold-ear {
+    background: linear-gradient(180deg, #e7c99f 0%, #f4dfc0 58%, #cda677 100%);
+    box-shadow:
+        inset 0 1px 1px rgba(255, 252, 245, 0.72),
+        0 -1px 3px rgba(104, 62, 28, 0.14);
+}
+
+html[data-theme="light"] .bookmark-fold-ear::before {
+    border-color: transparent transparent #9d7348 transparent;
+}
+
+html[data-theme="light"] .bookmark-fold-ear::after {
+    border-color: transparent transparent transparent #9d7348;
+}
+
+.bookmark-drop {
+    position: relative;
+    z-index: 1;
+    display: block;
+    filter: drop-shadow(0 8px 10px rgba(0, 0, 0, 0.34));
+    transition: filter 0.24s ease;
+}
+
+html[data-theme="light"] .bookmark-drop {
+    filter: drop-shadow(0 7px 10px rgba(110, 68, 32, 0.24));
+}
+
+.bookmark-icon {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 30px;
+    height: 78px;
+    padding-bottom: 10px;
+    background:
+        linear-gradient(180deg, rgba(16, 8, 4, 0.42) 0%, transparent 11px),
+        linear-gradient(90deg, rgba(255, 214, 170, 0.08), transparent 24%, transparent 76%, rgba(0, 0, 0, 0.18)),
+        linear-gradient(180deg, #683820 0%, #522a17 58%, #3c1d10 100%);
+    color: #f3cb89;
+    clip-path: polygon(0 0, 100% 0, 100% 100%, 50% calc(100% - 12px), 0 100%);
+    transition: height 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.bookmark-icon::before,
+.bookmark-icon::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    bottom: 13px;
+    width: 1px;
+    background: repeating-linear-gradient(
+        180deg,
+        rgba(243, 203, 137, 0.42) 0px,
+        rgba(243, 203, 137, 0.42) 3px,
+        transparent 3px,
+        transparent 6px
+    );
+    pointer-events: none;
+}
+
+.bookmark-icon::before {
+    left: 3px;
+}
+
+.bookmark-icon::after {
+    right: 3px;
 }
 
 html[data-theme="light"] .bookmark-icon {
-    background-image: url("../images/archive-bookmark-light.png");
-    filter: drop-shadow(0 9px 12px rgba(126, 77, 38, 0.22));
+    background:
+        linear-gradient(180deg, rgba(116, 70, 34, 0.22) 0%, transparent 11px),
+        linear-gradient(90deg, rgba(255, 255, 255, 0.38), transparent 24%, transparent 76%, rgba(145, 95, 52, 0.12)),
+        linear-gradient(180deg, #faf0de 0%, #f1dfc3 60%, #e4c9a1 100%);
+    color: #824725;
+}
+
+html[data-theme="light"] .bookmark-icon::before,
+html[data-theme="light"] .bookmark-icon::after {
+    background: repeating-linear-gradient(
+        180deg,
+        rgba(130, 71, 37, 0.35) 0px,
+        rgba(130, 71, 37, 0.35) 3px,
+        transparent 3px,
+        transparent 6px
+    );
+}
+
+.bookmark-feather {
+    width: 17px;
+    height: 28px;
+    flex: 0 0 auto;
+    transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .has-menu .admin-bookmark-trigger:hover .bookmark-icon,
 .admin-bookmark-trigger.is-login:hover .bookmark-icon,
 .has-menu .admin-bookmark-trigger[aria-expanded="true"] .bookmark-icon {
-    filter: drop-shadow(0 14px 14px rgba(0, 0, 0, 0.34));
+    height: 86px;
+}
+
+.has-menu .admin-bookmark-trigger:hover .bookmark-drop,
+.admin-bookmark-trigger.is-login:hover .bookmark-drop,
+.has-menu .admin-bookmark-trigger[aria-expanded="true"] .bookmark-drop {
+    filter: drop-shadow(0 12px 13px rgba(0, 0, 0, 0.42));
+}
+
+html[data-theme="light"] .has-menu .admin-bookmark-trigger:hover .bookmark-drop,
+html[data-theme="light"] .admin-bookmark-trigger.is-login:hover .bookmark-drop,
+html[data-theme="light"] .has-menu .admin-bookmark-trigger[aria-expanded="true"] .bookmark-drop {
+    filter: drop-shadow(0 11px 13px rgba(110, 68, 32, 0.3));
+}
+
+.has-menu .admin-bookmark-trigger:hover .bookmark-feather,
+.admin-bookmark-trigger.is-login:hover .bookmark-feather,
+.has-menu .admin-bookmark-trigger[aria-expanded="true"] .bookmark-feather {
     transform: translateY(2px);
-}
-
-html[data-theme="light"] .has-menu .admin-bookmark-trigger:hover .bookmark-icon,
-html[data-theme="light"] .admin-bookmark-trigger.is-login:hover .bookmark-icon,
-html[data-theme="light"] .has-menu .admin-bookmark-trigger[aria-expanded="true"] .bookmark-icon {
-    filter: drop-shadow(0 12px 14px rgba(126, 77, 38, 0.28));
-}
-
-.admin-bookmark-menu {
-    position: absolute;
-    top: calc(100% + 7px);
-    right: -3px;
-    z-index: 40;
-    display: none;
-    min-width: 138px;
-    padding: 7px 0;
-    border: 1px solid rgba(214, 143, 84, 0.28);
-    border-radius: 16px;
-    background: rgba(37, 26, 21, 0.98);
-    box-shadow: 0 20px 42px rgba(0, 0, 0, 0.36);
-    overflow: hidden;
-}
-
-html[data-theme="light"] .admin-bookmark-menu {
-    border-color: rgba(150, 82, 39, 0.28);
-    background: rgba(255, 244, 224, 0.98);
-    box-shadow: 0 20px 36px rgba(124, 80, 44, 0.22);
-}
-
-.admin-bookmark-menu:not([hidden]) {
-    display: grid;
-    gap: 4px;
-}
-
-.admin-bookmark-menu::before {
-    content: "";
-    position: absolute;
-    top: -6px;
-    right: 18px;
-    width: 10px;
-    height: 10px;
-    border-top: 1px solid rgba(214, 143, 84, 0.28);
-    border-left: 1px solid rgba(214, 143, 84, 0.28);
-    background: rgba(37, 26, 21, 0.98);
-    transform: rotate(45deg);
-}
-
-html[data-theme="light"] .admin-bookmark-menu::before {
-    border-color: rgba(150, 82, 39, 0.28);
-    background: rgba(255, 244, 224, 0.98);
-}
-
-.admin-bookmark-menu button {
-    position: relative;
-    z-index: 1;
-    width: 100%;
-    min-height: 40px;
-    padding: 0 20px;
-    border: none;
-    border-radius: 0;
-    background: transparent;
-    color: var(--cover-ink);
-    font: inherit;
-    font-size: 1rem;
-    font-weight: 700;
-    text-align: left;
-    transition:
-        background-color 0.2s ease,
-        color 0.2s ease;
-}
-
-html[data-theme="light"] .admin-bookmark-menu button {
-    color: var(--cover-ink);
-}
-
-.admin-bookmark-menu button + button {
-    border-top: 1px solid rgba(214, 143, 84, 0.16);
-}
-
-html[data-theme="light"] .admin-bookmark-menu button + button {
-    border-top-color: rgba(150, 82, 39, 0.15);
-}
-
-.admin-bookmark-menu button:hover,
-.admin-bookmark-menu button:focus-visible {
-    outline: none;
-    background: rgba(210, 145, 98, 0.13);
-    color: #ffc38d;
-}
-
-html[data-theme="light"] .admin-bookmark-menu button:hover,
-html[data-theme="light"] .admin-bookmark-menu button:focus-visible {
-    background: rgba(166, 91, 43, 0.1);
-    color: #7d421f;
-}
-
-.admin-bookmark-menu button:disabled {
-    color: rgba(240, 225, 207, 0.38);
-    cursor: default;
-    opacity: 0.46;
-}
-
-.admin-bookmark-menu button:disabled:hover {
-    background: transparent;
-    color: rgba(240, 225, 207, 0.38);
 }
 
 .hero-copyblock,
@@ -1862,6 +2162,72 @@ a.reading-next:hover,
 .admin-copy {
     max-width: 38rem;
     line-height: 1.8;
+}
+
+.manage-subnav {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 18px;
+    padding: 6px;
+    width: fit-content;
+    max-width: 100%;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--surface);
+    box-shadow: var(--shadow-soft);
+}
+
+.manage-subnav-link {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 36px;
+    padding: 0 16px;
+    border-radius: 999px;
+    color: var(--ink-soft);
+    font-size: 0.9rem;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    text-decoration: none;
+    transition:
+        background-color 0.2s ease,
+        color 0.2s ease,
+        box-shadow 0.2s ease;
+}
+
+.manage-subnav-link:hover,
+.manage-subnav-link:focus-visible {
+    outline: none;
+    background: var(--ghost-hover);
+    color: var(--accent-strong);
+}
+
+.manage-subnav-link.is-active {
+    background: var(--accent);
+    color: var(--button-ink);
+    box-shadow: var(--button-shadow);
+}
+
+.dnf-cards-page .manage-subnav {
+    margin-bottom: 1.25rem;
+}
+
+@media (max-width: 760px) {
+    .manage-subnav {
+        width: 100%;
+        border-radius: var(--radius-md);
+        padding: 6px;
+    }
+
+    .manage-subnav-link {
+        flex: 1 1 auto;
+        min-height: 34px;
+        padding: 0 12px;
+        font-size: 0.85rem;
+        border-radius: var(--radius-sm);
+    }
 }
 
 .table-shell,
@@ -3045,7 +3411,7 @@ a.reading-next:hover,
         grid-template-columns: minmax(0, 1fr) 72px;
         grid-template-areas:
             "brand controls"
-            "note note";
+            "center center";
         gap: 10px 8px;
         min-height: auto;
     }
@@ -3071,40 +3437,53 @@ a.reading-next:hover,
     }
 
     .cover-theme-toggle {
-        width: 22px;
-        height: 54px;
-        margin-top: -8px;
+        width: 24px;
+        height: 64px;
+        margin-top: -13px;
     }
 
-    .pull-light-cord::before {
-        height: 38px;
+    .pull-light-mount {
+        width: 12px;
+        height: 6px;
     }
 
-    .pull-light-cord::after {
-        top: 34px;
-        width: 8px;
-        height: 12px;
+    .pull-light-chain {
+        height: 36px;
+    }
+
+    .pull-light-pull {
+        width: 10px;
+        height: 14px;
     }
 
     .admin-bookmark-trigger {
-        width: 26px;
-        height: 56px;
+        width: 28px;
+        height: auto;
+        margin-top: -18px;
+        padding-top: 0;
+    }
+
+    .bookmark-fold-ear {
+        width: 24px;
+        height: 5px;
     }
 
     .bookmark-icon {
         width: 24px;
-        height: 56px;
+        height: 60px;
+        padding-bottom: 8px;
+        clip-path: polygon(0 0, 100% 0, 100% 100%, 50% calc(100% - 10px), 0 100%);
     }
 
-    .admin-bookmark-menu {
-        top: calc(100% + 8px);
-        min-width: 120px;
+    .bookmark-feather {
+        width: 14px;
+        height: 23px;
     }
 
-    .admin-bookmark-menu button {
-        min-height: 38px;
-        padding: 0 18px;
-        font-size: 0.96rem;
+    .has-menu .admin-bookmark-trigger:hover .bookmark-icon,
+    .admin-bookmark-trigger.is-login:hover .bookmark-icon,
+    .has-menu .admin-bookmark-trigger[aria-expanded="true"] .bookmark-icon {
+        height: 66px;
     }
 
     .home-cover-title {
@@ -3112,13 +3491,45 @@ a.reading-next:hover,
         line-height: 1.08;
     }
 
+    .home-cover-center {
+        grid-area: center;
+        min-height: 40px;
+        padding: 8px 4px 2px;
+        border-top: 1px solid var(--cover-line-soft);
+    }
+
     .home-cover-note {
-        grid-area: note;
         gap: 8px;
         justify-self: stretch;
-        padding: 10px 4px 2px;
-        border-top: 1px solid var(--cover-line-soft);
+        padding: 0;
         text-align: left;
+    }
+
+    .home-cover.is-bookmark-open .home-cover-note {
+        position: absolute;
+        inset: 0;
+        padding: 8px 4px 2px;
+    }
+
+    .home-cover.is-bookmark-open .home-cover-nav {
+        position: relative;
+        inset: auto;
+        width: 100%;
+    }
+
+    .home-cover-nav {
+        gap: 4px 6px;
+        padding: 0;
+    }
+
+    .home-cover-nav .cover-nav-item {
+        font-size: 0.96rem;
+        padding: 2px 5px 4px;
+    }
+
+    .home-cover-nav .cover-nav-sub {
+        font-size: 0.84rem;
+        padding: 2px 4px 4px;
     }
 
     .home-cover-note span,
@@ -3314,6 +3725,26 @@ a.reading-next:hover,
         grid-template-areas: "brand controls";
         min-height: auto;
         gap: 10px;
+    }
+
+    .detail-page .home-cover-center {
+        display: none;
+    }
+
+    .detail-page .home-cover.is-bookmark-open .home-cover-main {
+        grid-template-areas:
+            "brand controls"
+            "center center";
+    }
+
+    .detail-page .home-cover.is-bookmark-open .home-cover-center {
+        display: flex;
+    }
+
+    .detail-page .home-cover.is-bookmark-open .home-cover-nav {
+        position: relative;
+        inset: auto;
+        width: 100%;
     }
 
     .detail-page .reading-shell {
@@ -4452,23 +4883,58 @@ a.reading-next:hover,
     }
 
     .diary-page .cover-theme-toggle {
-        width: 20px;
-        height: 54px;
-        margin-top: -8px;
+        width: 24px;
+        height: 64px;
+        margin-top: -13px;
     }
 
-    .diary-page .pull-light-cord::before {
-        height: 38px;
+    .diary-page .pull-light-chain {
+        height: 36px;
     }
 
-    .diary-page .pull-light-cord::after {
-        top: 34px;
+    .diary-page .admin-bookmark-trigger {
+        width: 28px;
+        height: auto;
+        margin-top: -18px;
+        padding-top: 0;
     }
 
-    .diary-page .admin-bookmark-trigger,
+    .diary-page .bookmark-fold-ear {
+        width: 24px;
+        height: 5px;
+    }
+
     .diary-page .bookmark-icon {
         width: 24px;
-        height: 56px;
+        height: 60px;
+    }
+
+    .diary-page .has-menu .admin-bookmark-trigger:hover .bookmark-icon,
+    .diary-page .admin-bookmark-trigger.is-login:hover .bookmark-icon,
+    .diary-page .has-menu .admin-bookmark-trigger[aria-expanded="true"] .bookmark-icon {
+        height: 66px;
+    }
+
+    .diary-page .home-cover-center {
+        display: none;
+    }
+
+    .diary-page .home-cover.is-bookmark-open .home-cover-main {
+        grid-template-areas:
+            "brand controls"
+            "center center";
+    }
+
+    .diary-page .home-cover.is-bookmark-open .home-cover-center {
+        display: flex;
+        border-top: 1px solid var(--cover-line-soft);
+        padding-top: 8px;
+    }
+
+    .diary-page .home-cover.is-bookmark-open .home-cover-nav {
+        position: relative;
+        inset: auto;
+        width: 100%;
     }
 
     .diary-shell,
@@ -4792,3 +5258,67 @@ a.reading-next:hover,
         align-items: flex-end;
     }
 }
+
+.visitor-login-lead {
+    margin: 0 0 8px;
+    color: var(--ink-soft);
+    font-size: 0.96rem;
+    line-height: 1.7;
+}
+
+.password-field-wrap {
+    position: relative;
+    display: flex;
+    align-items: center;
+}
+
+.password-field-wrap .form-input {
+    padding-right: 76px;
+}
+
+.password-toggle-btn {
+    position: absolute;
+    right: 8px;
+    top: 50%;
+    transform: translateY(-50%);
+    min-height: 36px;
+    padding: 0 12px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    color: var(--ink-soft);
+    font-size: 0.85rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: border-color 0.2s ease, background-color 0.2s ease, color 0.2s ease;
+}
+
+.password-toggle-btn:hover {
+    border-color: var(--accent);
+    background: var(--ghost-hover);
+    color: var(--accent-strong);
+}
+
+.password-toggle-btn:focus-visible {
+    outline: none;
+    border-color: var(--focus-border);
+    box-shadow: var(--focus-ring);
+}
+
+@media (max-width: 640px) {
+    .visitor-login-stage {
+        padding: 32px 20px;
+    }
+
+    .password-field-wrap .form-input {
+        padding-right: 70px;
+    }
+
+    .password-toggle-btn {
+        right: 6px;
+        min-height: 34px;
+        padding: 0 10px;
+        font-size: 0.82rem;
+    }
+}
+

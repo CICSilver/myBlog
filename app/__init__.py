@@ -1,4 +1,4 @@
-from flask import Flask
+from flask import Flask, jsonify
 from app.sqlite_store import SQLiteStore
 from app.runtime_config import load_runtime
 from datetime import timedelta
@@ -37,6 +37,7 @@ def create_app():
         raise RuntimeError("Legacy JSON database found. Run scripts/migrate_sqlite.py before starting the application.")
     app.config["SECRET_KEY"] = _get_secret_key(app)
     app.config["ADMIN_LOGIN_PATH"] = _get_admin_login_path(app)
+    app.config["VISITOR_LOGIN_PATH"] = _get_visitor_login_path(app)
     app.config["BLOG_CONTENT_HISTORY_DIR"] = _get_content_history_dir(app)
     app.config["BLOG_COVER_UPLOAD_DIR"] = _get_cover_upload_dir(app)
     app.config["BLOG_COVER_MAX_BYTES"] = _get_cover_max_bytes(app)
@@ -77,7 +78,11 @@ def create_app():
     from app.auth import (
         admin_login,
         current_admin_authenticated,
+        current_visitor_authenticated,
         get_csrf_token,
+        is_visitor_password_enabled,
+        require_visitor_auth,
+        visitor_login,
     )
 
     app.register_blueprint(main)
@@ -87,11 +92,26 @@ def create_app():
         view_func=admin_login,
         methods=["GET", "POST"],
     )
+    app.add_url_rule(
+        app.config["VISITOR_LOGIN_PATH"],
+        endpoint="visitor_login",
+        view_func=visitor_login,
+        methods=["GET", "POST"],
+    )
+    app.add_url_rule(
+        "/healthz",
+        endpoint="healthz",
+        view_func=healthz,
+        methods=["GET"],
+    )
+    app.before_request(require_visitor_auth)
 
     @app.context_processor
     def inject_auth_context():
         return {
             "current_admin_authenticated": current_admin_authenticated,
+            "current_visitor_authenticated": current_visitor_authenticated,
+            "visitor_password_enabled": is_visitor_password_enabled,
             "csrf_token": get_csrf_token,
         }
 
@@ -134,8 +154,19 @@ def _get_secret_key(app):
     raise RuntimeError("BLOG_SECRET_KEY must be configured in production.")
 
 
+def healthz():
+    return jsonify({"status": "ok"}), 200
+
+
 def _get_admin_login_path(app):
     path = _get_config_value(app, "BLOG_ADMIN_LOGIN_PATH", "/__silver-admin-login")
+    if not path.startswith("/"):
+        path = "/" + path
+    return path
+
+
+def _get_visitor_login_path(app):
+    path = _get_config_value(app, "BLOG_VISITOR_LOGIN_PATH", "/visitor-login")
     if not path.startswith("/"):
         path = "/" + path
     return path

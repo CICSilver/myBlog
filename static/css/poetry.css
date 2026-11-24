@@ -752,6 +752,13 @@ html[data-theme="dark"] .poetry-selection-popover {
   color: var(--accent);
   border-color: var(--accent);
 }
+.poetry-mini-tag.is-static {
+  cursor: default;
+}
+.poetry-mini-tag.is-static:hover {
+  color: var(--ink-faint);
+  border-color: var(--line);
+}
 
 /* 舞台背面 */
 .stage-back-head {
@@ -1070,6 +1077,286 @@ html[data-theme="dark"] .poetry-selection-popover {
   transform: translateX(-50%) translateY(0);
 }
 
+
+/* 4.5 宣纸茶案风「诗斋夜话」小窗 (.poetry-salon-panel) */
+.poetry-salon-panel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 24px 28px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-soft);
+  overflow: hidden;
+}
+
+.poetry-salon-panel::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: linear-gradient(90deg, var(--cinnabar), var(--cinnabar-line) 50%, transparent);
+  pointer-events: none;
+}
+
+.salon-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.salon-head-copy {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+
+.salon-title-row {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+
+.salon-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 1.38rem;
+  font-weight: 600;
+  line-height: 1.2;
+  color: var(--ink);
+}
+
+.salon-poem-ref {
+  font-size: 0.84rem;
+  color: var(--ink-soft);
+  letter-spacing: 0.02em;
+}
+
+.salon-memory-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 12px;
+  background: var(--surface-strong);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: 0.78rem;
+  color: var(--ink-soft);
+  white-space: nowrap;
+}
+
+.salon-memory-badge b {
+  font-family: var(--font-display);
+  font-weight: 600;
+  color: var(--cinnabar);
+}
+
+.salon-messages {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-height: 168px;
+  max-height: 420px;
+  overflow-y: auto;
+  padding: 18px 20px;
+  background: var(--surface-strong);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+}
+
+.salon-messages::-webkit-scrollbar {
+  width: 5px;
+}
+.salon-messages::-webkit-scrollbar-thumb {
+  background: var(--line-strong);
+  border-radius: 999px;
+}
+
+.salon-empty {
+  margin: auto 0;
+  padding: 20px 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 14px;
+}
+
+.salon-empty-text {
+  margin: 0;
+  max-width: 480px;
+  font-size: 0.9rem;
+  line-height: 1.75;
+  color: var(--ink-soft);
+}
+
+.salon-opening-btn {
+  padding: 8px 18px;
+  font-size: 0.86rem;
+}
+
+.salon-offline-note {
+  margin: 0 auto 4px;
+  font-size: 0.78rem;
+  color: var(--ink-faint);
+  text-align: center;
+}
+
+.salon-msg {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  max-width: 92%;
+  padding: 13px 16px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  transition: opacity 0.2s ease;
+}
+
+.salon-msg.is-assistant {
+  align-self: flex-start;
+  border-left: 2.5px solid var(--cinnabar-line);
+  background: var(--paper-warm);
+}
+
+.salon-msg.is-user {
+  align-self: flex-end;
+  max-width: 84%;
+  border-right: 2.5px solid var(--accent);
+  background: var(--surface);
+}
+
+.salon-msg.is-pending {
+  opacity: 0.76;
+  animation: salonBreath 1.8s ease-in-out infinite;
+}
+
+@keyframes salonBreath {
+  0%, 100% { opacity: 0.76; }
+  50% { opacity: 0.48; }
+}
+
+.salon-msg-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  font-size: 0.76rem;
+  color: var(--ink-faint);
+}
+
+.salon-msg-author {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 500;
+  color: var(--ink-soft);
+  letter-spacing: 0.02em;
+}
+
+.salon-msg-time {
+  font-variant-numeric: tabular-nums;
+}
+
+.salon-msg-body {
+  font-size: 0.94rem;
+  line-height: 1.75;
+  color: var(--ink);
+  word-break: break-word;
+}
+
+.salon-msg.is-assistant .salon-msg-body {
+  font-family: var(--font-display);
+  font-size: 0.98rem;
+  letter-spacing: 0.015em;
+}
+
+.salon-msg-p {
+  margin: 0 0 8px;
+}
+.salon-msg-p:last-child {
+  margin-bottom: 0;
+}
+
+.salon-composer {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+}
+
+.salon-input {
+  flex: 1;
+  min-height: 60px;
+  max-height: 160px;
+  padding: 11px 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-md);
+  background: var(--control-surface);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 0.93rem;
+  line-height: 1.6;
+  resize: vertical;
+  transition: border-color 0.18s ease, box-shadow 0.18s ease, background 0.18s ease;
+}
+
+.salon-input::placeholder {
+  color: var(--ink-faint);
+}
+
+.salon-input:focus {
+  outline: none;
+  border-color: var(--focus-border);
+  box-shadow: var(--focus-ring);
+  background: var(--control-focus-surface);
+}
+
+.salon-send-btn {
+  flex-shrink: 0;
+  min-height: 42px;
+  padding: 9px 22px;
+}
+
+.salon-send-btn:disabled,
+.salon-opening-btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
+  transform: none;
+}
+
+html[data-theme="dark"] .poetry-salon-panel {
+  background: var(--surface);
+  border-color: var(--line-strong);
+}
+
+html[data-theme="dark"] .salon-messages {
+  background: #17120f;
+  border-color: var(--line);
+}
+
+html[data-theme="dark"] .salon-msg.is-assistant {
+  background: #221a16;
+  border-color: var(--line);
+  border-left: 2.5px solid var(--cinnabar-line);
+}
+
+html[data-theme="dark"] .salon-msg.is-user {
+  background: #271f1a;
+  border-color: var(--line);
+  border-right: 2.5px solid var(--accent);
+}
+
 /* 8. 响应式布局 */
 @media (max-width: 640px) {
   .poetry-shell {
@@ -1094,7 +1381,24 @@ html[data-theme="dark"] .poetry-selection-popover {
   .stage-front-body {
     padding: 24px 0;
   }
+  .poetry-salon-panel,
   .poetry-notebook-panel {
     padding: 18px 16px;
+  }
+  .salon-messages {
+    max-height: 360px;
+    padding: 14px 12px;
+  }
+  .salon-msg,
+  .salon-msg.is-user {
+    max-width: 100%;
+    padding: 11px 13px;
+  }
+  .salon-composer {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .salon-send-btn {
+    width: 100%;
   }
 }

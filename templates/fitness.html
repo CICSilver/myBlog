@@ -38,7 +38,7 @@
 
 {% block extra_head %}
 <link rel="stylesheet" href="{{ url_for('static', filename='css/diary-calendar.css') }}?v=20260918">
-<link rel="stylesheet" href="{{ url_for('static', filename='css/fitness.css') }}?v=20261012-per-set">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/fitness.css') }}?v=20261124-v2">
 {% endblock %}
 
 {% block site_header %}
@@ -62,6 +62,12 @@
           {% if is_current_month %}{{ today_date }} · {{ today_weekday }} · {{ last_session }}
           {% else %}{{ month_stats.count }} 次训练 · {{ month_stats.sets }} 组{% endif %}
         </p>
+        <div class="fit-capsule-row">
+          <nav class="body-archive-switch" aria-label="身体归档视图切换">
+            <a class="body-archive-tab is-active" href="{{ url_for('main.fitness') }}" aria-current="page">训练日志</a>
+            <a class="body-archive-tab" href="{{ url_for('main.health') }}">体检档案</a>
+          </nav>
+        </div>
       </div>
       <div class="fit-kpis">
         <div class="fit-kpi"><b>{{ month_stats.count }}</b><span>本月训练</span></div>

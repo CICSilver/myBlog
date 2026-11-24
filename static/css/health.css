@@ -1,0 +1,1160 @@
+/* Private Health Cabin (/health): three-year checkup archive & home lifting recomp.
+   Inherits warm paper/ink tokens from style.css; supports light and [data-theme="dark"] natively. */
+
+.health-page {
+    --health-chart-optimal: var(--success);
+    --health-chart-optimal-soft: var(--success-soft);
+    --health-chart-high: var(--seal);
+    --health-chart-high-soft: var(--seal-soft);
+    --health-chart-benign: var(--accent);
+    --health-chart-benign-soft: var(--accent-soft);
+    --health-chart-neutral: #7d6d61;
+    --health-chart-weight: var(--accent);
+    --health-chart-waist: var(--success);
+    --health-grid-line: rgba(35, 27, 22, 0.09);
+}
+
+html[data-theme="dark"] .health-page {
+    --health-chart-neutral: #9e8b7d;
+    --health-grid-line: rgba(239, 228, 216, 0.11);
+}
+
+.health-shell {
+    display: grid;
+    gap: 24px;
+    width: min(100%, 1080px);
+    margin: 0 auto;
+    padding-bottom: 28px;
+}
+
+/* ---------- Top Overview & Cross-Navigation ---------- */
+
+.health-overview {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 22px;
+    padding: 4px 0 18px;
+    border-bottom: 1px solid var(--line);
+}
+
+.health-title-block {
+    display: grid;
+    gap: 6px;
+    max-width: 600px;
+}
+
+.health-title-block h2 {
+    margin: 0;
+    font-family: var(--font-display);
+    font-size: 2.35rem;
+    font-weight: 700;
+    line-height: 1.12;
+    letter-spacing: 0.01em;
+}
+
+.health-meta-note {
+    margin: 0;
+    color: var(--ink-soft);
+    font-size: 0.94rem;
+    line-height: 1.65;
+}
+
+.health-nav-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-top: 6px;
+}
+
+.body-archive-switch {
+    display: inline-flex;
+    align-items: center;
+    padding: 3px;
+    border: 1px solid var(--line-strong);
+    border-radius: 999px;
+    background: var(--surface);
+    box-shadow: var(--shadow-soft);
+}
+
+.body-archive-tab {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 28px;
+    padding: 0 14px;
+    border-radius: 999px;
+    color: var(--ink-soft);
+    font-size: 0.84rem;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    text-decoration: none;
+    transition: background-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.body-archive-tab:hover,
+.body-archive-tab:focus-visible {
+    outline: none;
+    color: var(--accent-strong);
+    background: var(--ghost-hover);
+}
+
+.body-archive-tab.is-active {
+    background: var(--accent);
+    color: var(--button-ink);
+    box-shadow: var(--button-shadow);
+}
+
+.health-capsule-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 29px;
+    padding: 0 14px;
+    border: 1px solid var(--divider-accent);
+    border-radius: 999px;
+    background: var(--accent-soft);
+    color: var(--accent-strong);
+    font-size: 0.84rem;
+    font-weight: 500;
+    letter-spacing: 0.02em;
+    text-decoration: none;
+    transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, transform 0.2s ease;
+}
+
+.health-capsule-link:hover,
+.health-capsule-link:focus-visible {
+    border-color: var(--accent);
+    background: var(--accent);
+    color: var(--button-ink);
+    transform: translateY(-1px);
+}
+
+.health-privacy-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-height: 27px;
+    padding: 0 11px;
+    border: 1px solid var(--line-strong);
+    border-radius: 999px;
+    background: var(--surface);
+    color: var(--ink-faint);
+    font-size: 0.78rem;
+}
+
+.health-kpis {
+    display: flex;
+    align-items: stretch;
+    flex-wrap: wrap;
+    gap: 0;
+}
+
+.health-kpi {
+    display: grid;
+    gap: 3px;
+    padding: 0 16px;
+    border-left: 1px solid var(--line);
+    text-align: right;
+}
+
+.health-kpi:first-child {
+    border-left: 0;
+    padding-left: 0;
+}
+
+.health-kpi b {
+    font-family: var(--font-display);
+    font-size: 1.68rem;
+    font-weight: 700;
+    line-height: 1.1;
+    font-variant-numeric: tabular-nums;
+}
+
+.health-kpi b.is-optimal {
+    color: var(--success);
+}
+
+.health-kpi b i {
+    margin-left: 3px;
+    color: var(--ink-soft);
+    font-style: normal;
+    font-size: 0.86rem;
+    font-weight: 400;
+}
+
+.health-kpi span {
+    color: var(--ink-faint);
+    font-size: 0.76rem;
+    letter-spacing: 0.05em;
+}
+
+/* ---------- Generic Section Sheet ---------- */
+
+.health-section {
+    display: grid;
+    gap: 18px;
+    padding: 22px 24px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-lg);
+    background: var(--surface-strong);
+    box-shadow: var(--panel-shadow);
+}
+
+.health-section-head {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 12px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--line);
+}
+
+.health-section-head h2 {
+    margin: 2px 0 0;
+    font-family: var(--font-display);
+    font-size: 1.52rem;
+    font-weight: 700;
+    line-height: 1.25;
+}
+
+.health-section-lead {
+    margin: 0;
+    color: var(--ink-soft);
+    font-size: 0.93rem;
+    line-height: 1.72;
+}
+
+.health-stamp {
+    display: inline-flex;
+    align-items: center;
+    padding: 3px 10px;
+    border: 1px solid var(--success-line);
+    border-radius: 6px;
+    background: var(--success-soft);
+    color: var(--success);
+    font-size: 0.78rem;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    white-space: nowrap;
+}
+
+.health-stamp.is-accent {
+    border-color: var(--divider-accent);
+    background: var(--accent-soft);
+    color: var(--accent-strong);
+}
+
+.health-stamp.is-seal {
+    border-color: var(--seal-line);
+    background: var(--seal-soft);
+    color: var(--seal);
+}
+
+/* ---------- KFC Stress-Test Callout & Overview SVG ---------- */
+
+.health-callout {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    padding: 12px 16px;
+    border: 1px solid var(--divider-accent);
+    border-left: 3px solid var(--accent);
+    border-radius: var(--radius-md);
+    background: var(--paper-warm);
+    color: var(--ink);
+    font-size: 0.9rem;
+    line-height: 1.65;
+}
+
+.health-callout-tag {
+    flex: none;
+    padding: 2px 8px;
+    border-radius: 4px;
+    background: var(--accent);
+    color: var(--button-ink);
+    font-size: 0.74rem;
+    font-weight: 600;
+    letter-spacing: 0.05em;
+}
+
+.health-overview-figure {
+    margin: 0;
+    padding: 14px 16px 12px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    background: var(--surface);
+}
+
+.health-svg-scroll {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+}
+
+.health-overview-svg {
+    display: block;
+    width: 100%;
+    min-width: 640px;
+    height: auto;
+}
+
+.health-svg-axis {
+    stroke: var(--line-strong);
+    stroke-width: 1;
+}
+
+.health-svg-ref {
+    stroke: var(--ink-faint);
+    stroke-width: 1.1;
+    stroke-dasharray: 4 3;
+    opacity: 0.75;
+}
+
+.health-svg-bar.is-normal {
+    fill: var(--health-chart-neutral);
+    opacity: 0.65;
+}
+
+.health-svg-bar.is-high {
+    fill: var(--health-chart-high);
+    opacity: 0.86;
+}
+
+.health-svg-bar.is-optimal {
+    fill: var(--health-chart-optimal);
+}
+
+.health-svg-bar.is-elevated_benign {
+    fill: var(--health-chart-benign);
+}
+
+.health-svg-trend {
+    fill: none;
+    stroke: var(--ink);
+    stroke-width: 1.5;
+    stroke-dasharray: 2 2;
+    opacity: 0.35;
+}
+
+.health-svg-val {
+    fill: var(--ink);
+    font-family: var(--font-body);
+    font-size: 11.5px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+
+.health-svg-val.is-high {
+    fill: var(--health-chart-high);
+}
+
+.health-svg-val.is-optimal {
+    fill: var(--health-chart-optimal);
+    font-weight: 700;
+}
+
+.health-svg-val.is-elevated_benign {
+    fill: var(--health-chart-benign);
+}
+
+.health-svg-year {
+    fill: var(--ink-faint);
+    font-family: var(--font-body);
+    font-size: 10.5px;
+    font-variant-numeric: tabular-nums;
+}
+
+.health-svg-cluster-title {
+    fill: var(--ink);
+    font-family: var(--font-body);
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.health-svg-cluster-sub {
+    fill: var(--ink-faint);
+    font-family: var(--font-body);
+    font-size: 10.5px;
+}
+
+.health-legend-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 14px;
+    margin-top: 10px;
+    padding-top: 8px;
+    border-top: 1px dashed var(--line);
+    color: var(--ink-soft);
+    font-size: 0.8rem;
+}
+
+.health-legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.health-legend-swatch {
+    width: 10px;
+    height: 10px;
+    border-radius: 2px;
+    background: var(--health-chart-neutral);
+}
+
+.health-legend-swatch.is-high {
+    background: var(--health-chart-high);
+}
+
+.health-legend-swatch.is-optimal {
+    background: var(--health-chart-optimal);
+}
+
+.health-legend-swatch.is-benign {
+    background: var(--health-chart-benign);
+}
+
+.health-legend-dash {
+    width: 16px;
+    border-top: 1.5px dashed var(--ink-faint);
+}
+
+/* ---------- 4-Card Lipid Grid with Individual SVG Sparklines ---------- */
+
+.health-lipid-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+}
+
+.health-lipid-card {
+    display: grid;
+    gap: 10px;
+    padding: 16px 18px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    background: var(--surface);
+}
+
+.health-lipid-top {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+}
+
+.health-lipid-name h3 {
+    margin: 0;
+    font-size: 1.05rem;
+    font-weight: 600;
+}
+
+.health-lipid-name h3 code {
+    margin-left: 5px;
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: var(--ghost-hover);
+    color: var(--ink-soft);
+    font-family: var(--font-mono);
+    font-size: 0.78rem;
+    font-weight: 500;
+}
+
+.health-lipid-name p {
+    margin: 2px 0 0;
+    color: var(--ink-faint);
+    font-size: 0.8rem;
+}
+
+.health-lipid-reading {
+    text-align: right;
+}
+
+.health-lipid-reading strong {
+    display: block;
+    font-family: var(--font-display);
+    font-size: 1.55rem;
+    font-weight: 700;
+    line-height: 1.05;
+    color: var(--success);
+    font-variant-numeric: tabular-nums;
+}
+
+.health-lipid-card.is-accent .health-lipid-reading strong {
+    color: var(--accent-strong);
+}
+
+.health-lipid-reading span {
+    color: var(--ink-faint);
+    font-size: 0.76rem;
+}
+
+.health-mini-svg {
+    display: block;
+    width: 100%;
+    height: auto;
+    border-radius: 6px;
+    background: var(--surface-strong);
+    border: 1px solid var(--line);
+}
+
+.health-mini-safe {
+    fill: var(--health-chart-optimal-soft);
+    opacity: 0.5;
+}
+
+.health-mini-area {
+    fill: var(--health-chart-optimal-soft);
+    opacity: 0.42;
+}
+
+.health-lipid-card.is-accent .health-mini-area {
+    fill: var(--health-chart-benign-soft);
+}
+
+.health-mini-line {
+    fill: none;
+    stroke: var(--health-chart-optimal);
+    stroke-width: 2.2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+
+.health-lipid-card.is-accent .health-mini-line {
+    stroke: var(--health-chart-benign);
+}
+
+.health-mini-dot {
+    fill: var(--surface-strong);
+    stroke: var(--health-chart-neutral);
+    stroke-width: 2.2;
+}
+
+.health-mini-dot.is-high {
+    stroke: var(--health-chart-high);
+    fill: var(--health-chart-high-soft);
+}
+
+.health-mini-dot.is-optimal {
+    stroke: var(--health-chart-optimal);
+    fill: var(--health-chart-optimal);
+}
+
+.health-mini-dot.is-elevated_benign {
+    stroke: var(--health-chart-benign);
+    fill: var(--health-chart-benign);
+}
+
+.health-lipid-foot {
+    display: grid;
+    gap: 6px;
+}
+
+.health-lipid-foot p {
+    margin: 0;
+    color: var(--ink-soft);
+    font-size: 0.85rem;
+    line-height: 1.62;
+}
+
+/* ---------- Vascular Proof Strip ---------- */
+
+.health-proof-strip {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+}
+
+.health-proof-tile {
+    display: grid;
+    gap: 4px;
+    padding: 12px 14px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    background: var(--paper-warm);
+}
+
+.health-proof-tile span {
+    color: var(--ink-faint);
+    font-size: 0.76rem;
+}
+
+.health-proof-tile strong {
+    font-family: var(--font-display);
+    font-size: 1.2rem;
+    color: var(--ink);
+}
+
+.health-proof-tile em {
+    font-style: normal;
+    color: var(--success);
+    font-size: 0.76rem;
+    font-weight: 600;
+}
+
+.health-proof-tile p {
+    margin: 2px 0 0;
+    color: var(--ink-soft);
+    font-size: 0.78rem;
+    line-height: 1.5;
+}
+
+/* ---------- Live Fitness & Body Recomp Linkage ---------- */
+
+.health-recomp-stats {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 10px;
+}
+
+.health-stat-box {
+    display: grid;
+    gap: 2px;
+    padding: 12px 14px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    background: var(--surface);
+}
+
+.health-stat-box span {
+    color: var(--ink-faint);
+    font-size: 0.76rem;
+}
+
+.health-stat-box strong {
+    font-family: var(--font-display);
+    font-size: 1.38rem;
+    font-variant-numeric: tabular-nums;
+}
+
+.health-stat-box strong i {
+    margin-left: 3px;
+    font-style: normal;
+    font-size: 0.82rem;
+    font-weight: 400;
+    color: var(--ink-soft);
+}
+
+.health-stat-box em {
+    font-style: normal;
+    color: var(--ink-soft);
+    font-size: 0.76rem;
+}
+
+.health-recomp-columns {
+    display: grid;
+    grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.95fr);
+    gap: 18px;
+    align-items: start;
+}
+
+.health-subcard {
+    display: grid;
+    gap: 12px;
+    padding: 15px 17px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    background: var(--surface);
+}
+
+.health-subcard-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 10px;
+}
+
+.health-subcard-head h3 {
+    margin: 0;
+    font-size: 0.98rem;
+    font-weight: 600;
+}
+
+.health-subcard-head span {
+    color: var(--ink-faint);
+    font-size: 0.78rem;
+}
+
+.health-milestone-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+}
+
+.health-milestone-item {
+    display: grid;
+    gap: 2px;
+    padding: 10px 12px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    background: var(--surface-strong);
+}
+
+.health-milestone-item span {
+    color: var(--ink-soft);
+    font-size: 0.78rem;
+}
+
+.health-milestone-item strong {
+    font-family: var(--font-display);
+    font-size: 1.08rem;
+    color: var(--accent-strong);
+    font-variant-numeric: tabular-nums;
+}
+
+.health-milestone-item em {
+    font-style: normal;
+    color: var(--ink-faint);
+    font-size: 0.74rem;
+}
+
+/* Recomp Body SVG Curve */
+.health-body-svg {
+    display: block;
+    width: 100%;
+    min-width: 480px;
+    height: auto;
+}
+
+.health-body-grid {
+    stroke: var(--health-grid-line);
+    stroke-width: 1;
+}
+
+.health-body-tick {
+    fill: var(--ink-faint);
+    font-family: var(--font-body);
+    font-size: 10.5px;
+    font-variant-numeric: tabular-nums;
+}
+
+.health-body-label {
+    fill: var(--ink-soft);
+    font-family: var(--font-body);
+    font-size: 11px;
+    font-weight: 600;
+}
+
+.health-body-unit {
+    fill: var(--ink-faint);
+    font-weight: 400;
+}
+
+.health-body-panel.is-weight .health-body-line {
+    fill: none;
+    stroke: var(--health-chart-weight);
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+
+.health-body-panel.is-waist .health-body-line {
+    fill: none;
+    stroke: var(--health-chart-waist);
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+
+.health-body-panel.is-weight .health-body-key {
+    fill: var(--health-chart-weight);
+}
+
+.health-body-panel.is-waist .health-body-key {
+    fill: var(--health-chart-waist);
+}
+
+.health-body-dot {
+    fill: var(--surface-strong);
+    stroke-width: 2;
+}
+
+.health-body-panel.is-weight .health-body-dot {
+    stroke: var(--health-chart-weight);
+}
+
+.health-body-panel.is-waist .health-body-dot {
+    stroke: var(--health-chart-waist);
+}
+
+.health-body-peak {
+    fill: var(--ink);
+    font-family: var(--font-body);
+    font-size: 11px;
+    font-weight: 600;
+}
+
+.health-recent-list {
+    display: grid;
+    gap: 10px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.health-recent-item {
+    display: grid;
+    gap: 4px;
+    padding: 10px 12px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    background: var(--surface-strong);
+}
+
+.health-recent-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 0.8rem;
+    color: var(--ink-faint);
+}
+
+.health-recent-meta strong {
+    color: var(--ink);
+    font-size: 0.88rem;
+}
+
+.health-recent-moves {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.health-move-chip {
+    padding: 2px 8px;
+    border-radius: 4px;
+    background: var(--ghost-hover);
+    color: var(--ink);
+    font-size: 0.8rem;
+    font-variant-numeric: tabular-nums;
+}
+
+.health-recent-note {
+    margin: 2px 0 0;
+    color: var(--ink-soft);
+    font-size: 0.8rem;
+    line-height: 1.55;
+}
+
+/* ---------- Priority Watch: Renal Care & Benign Follow-ups ---------- */
+
+.health-renal-card {
+    display: grid;
+    gap: 14px;
+    padding: 18px 20px;
+    border: 1px solid var(--seal-line);
+    border-left: 4px solid var(--seal);
+    border-radius: var(--radius-md);
+    background: var(--surface);
+}
+
+.health-renal-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px;
+}
+
+.health-renal-head h3 {
+    margin: 0;
+    font-family: var(--font-display);
+    font-size: 1.24rem;
+    font-weight: 700;
+}
+
+.health-urine-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.health-urine-pill {
+    padding: 3px 10px;
+    border: 1px solid var(--success-line);
+    border-radius: 999px;
+    background: var(--success-soft);
+    color: var(--success);
+    font-size: 0.78rem;
+    font-weight: 500;
+}
+
+.health-timeline {
+    display: grid;
+    gap: 8px;
+    padding: 12px 14px;
+    border-radius: var(--radius-sm);
+    background: var(--surface-strong);
+    border: 1px solid var(--line);
+}
+
+.health-timeline-row {
+    display: grid;
+    grid-template-columns: 140px minmax(0, 1fr);
+    gap: 10px;
+    font-size: 0.86rem;
+    line-height: 1.62;
+}
+
+.health-timeline-row strong {
+    color: var(--accent-strong);
+    font-variant-numeric: tabular-nums;
+}
+
+.health-timeline-row span {
+    color: var(--ink-soft);
+}
+
+.health-rules-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+}
+
+.health-rule-box {
+    display: grid;
+    gap: 4px;
+    padding: 12px 14px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    background: var(--paper-warm);
+}
+
+.health-rule-box strong {
+    color: var(--ink);
+    font-size: 0.9rem;
+}
+
+.health-rule-box p {
+    margin: 0;
+    color: var(--ink-soft);
+    font-size: 0.82rem;
+    line-height: 1.6;
+}
+
+.health-followup-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+}
+
+.health-followup-card {
+    display: grid;
+    gap: 8px;
+    padding: 15px 17px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    background: var(--surface);
+}
+
+.health-followup-card h3 {
+    margin: 0;
+    font-size: 1.02rem;
+    font-weight: 600;
+}
+
+.health-followup-card p {
+    margin: 0;
+    color: var(--ink-soft);
+    font-size: 0.84rem;
+    line-height: 1.64;
+}
+
+/* ---------- Systemic All-Green Defense Matrix & 3-Year Table ---------- */
+
+.health-matrix-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 14px;
+}
+
+.health-matrix-card {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 15px 16px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    background: var(--surface);
+}
+
+.health-matrix-top {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.health-matrix-top h3 {
+    margin: 2px 0 0;
+    font-size: 0.98rem;
+    font-weight: 600;
+}
+
+.health-matrix-rows {
+    display: grid;
+    gap: 6px;
+    margin: 0;
+    padding: 8px 0;
+    border-top: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
+    list-style: none;
+}
+
+.health-matrix-rows li {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 0.84rem;
+}
+
+.health-matrix-rows .m-name {
+    color: var(--ink-soft);
+}
+
+.health-matrix-rows .m-val {
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+}
+
+.health-matrix-rows .m-hist {
+    color: var(--ink-faint);
+    font-size: 0.76rem;
+    margin-right: 3px;
+}
+
+.health-matrix-rows .m-val strong {
+    color: var(--ink);
+    font-weight: 600;
+}
+
+.health-matrix-rows .m-ref {
+    display: block;
+    color: var(--ink-faint);
+    font-size: 0.72rem;
+}
+
+.health-matrix-foot {
+    margin: 0;
+    color: var(--ink-soft);
+    font-size: 0.8rem;
+    line-height: 1.6;
+}
+
+/* Three-Year Comparison Table */
+.health-table-wrap {
+    overflow-x: auto;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    background: var(--table-surface);
+}
+
+.health-compare-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.86rem;
+    font-variant-numeric: tabular-nums;
+}
+
+.health-compare-table th,
+.health-compare-table td {
+    padding: 9px 12px;
+    border-bottom: 1px solid var(--line);
+    text-align: left;
+    white-space: nowrap;
+}
+
+.health-compare-table th {
+    background: var(--table-head-surface);
+    color: var(--ink-soft);
+    font-size: 0.78rem;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+}
+
+.health-compare-table tr:last-child td {
+    border-bottom: 0;
+}
+
+.health-compare-table tr:hover td {
+    background: var(--row-hover);
+}
+
+.health-compare-table td.is-y2025 {
+    color: var(--ink-soft);
+}
+
+.health-compare-table td.is-y2026 {
+    font-weight: 600;
+    color: var(--ink);
+}
+
+/* ---------- Responsive Breakpoints ---------- */
+
+@media (max-width: 960px) {
+    .health-proof-strip {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .health-recomp-stats {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+
+    .health-recomp-columns {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .health-matrix-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
+@media (max-width: 720px) {
+    .health-section {
+        padding: 16px 15px;
+    }
+
+    .health-title-block h2 {
+        font-size: 1.85rem;
+    }
+
+    .health-kpis {
+        width: 100%;
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 12px;
+    }
+
+    .health-kpi {
+        padding: 10px 12px;
+        border: 1px solid var(--line);
+        border-radius: var(--radius-sm);
+        background: var(--surface);
+        text-align: left;
+    }
+
+    .health-kpi:first-child {
+        border-left: 1px solid var(--line);
+        padding-left: 12px;
+    }
+
+    .health-lipid-grid,
+    .health-proof-strip,
+    .health-recomp-stats,
+    .health-milestone-grid,
+    .health-rules-grid,
+    .health-followup-grid,
+    .health-matrix-grid {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .health-timeline-row {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 2px;
+    }
+}

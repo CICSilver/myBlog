@@ -5,7 +5,7 @@
 
 {% block extra_head %}
 <meta name="csrf-token" content="{{ csrf_token() }}">
-<link rel="stylesheet" href="{{ url_for('static', filename='css/poetry.css') }}?v=20261112v2">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/poetry.css') }}?v=20261113-salon">
 {% endblock %}
 
 {% block site_header %}
@@ -13,6 +13,7 @@
   {% set site_cover_title_tag = "h1" %}
   {% set site_cover_section_title = "诗斋" %}
   {% set site_cover_note = "山中何事？松花酿酒，春水煎茶。" %}
+  {% set site_cover_menu_id = "poetry-admin-bookmark-menu" %}
   {% include "_site_header.html" %}
 {% endblock %}
 
@@ -50,28 +51,6 @@
       </div>
     </div>
   </section>
-
-  <!-- 2. 渐进式单行意境筛选栏 -->
-  <nav class="poetry-filter-bar" aria-label="意境维度筛选">
-    <div class="poetry-filter-top">
-      <div class="poetry-filter-groups" role="toolbar" aria-label="筛选维度切换">
-        <button class="poetry-filter-chip is-active" id="btnFilterAll" type="button" data-filter-all>全部佳作</button>
-        <button class="poetry-filter-chip" type="button" data-dim-toggle="dynasty">朝代</button>
-        <button class="poetry-filter-chip" type="button" data-dim-toggle="style">审美风格</button>
-        <button class="poetry-filter-chip" type="button" data-dim-toggle="mood">心境</button>
-        <button class="poetry-filter-chip" type="button" data-dim-toggle="theme">意象物候</button>
-        <button class="poetry-filter-chip" id="btnFilterHandwritten" type="button" data-filter-handwritten>手抄典藏</button>
-      </div>
-
-      <div class="poetry-filter-summary" id="filterSummary">
-        <span class="poetry-filter-count-text" id="filterSummaryText"></span>
-        <button class="poetry-text-btn is-faint" id="btnFilterClear" type="button" hidden>清空</button>
-      </div>
-    </div>
-
-    <!-- 动态标签托盘（点击某维度时展开对应标签胶囊） -->
-    <div class="poetry-filter-tray" id="filterTray" hidden aria-label="可选标签项"></div>
-  </nav>
 
   <!-- 3. 核心 3D 翻牌主舞台 -->
   <section class="poetry-stage-shell" aria-label="沉浸诗词鉴赏区">
@@ -115,7 +94,7 @@
               <div class="stage-front-tags" id="stageFrontTags" aria-label="此诗意境标签">
                 {% if poem_today and poem_today.tags %}
                   {% for dim_key, tag_val in poem_today.tags.items() %}
-                    <button class="poetry-mini-tag" type="button" data-tag-dim="{{ dim_key }}" data-tag-val="{{ tag_val }}"># {{ tag_val }}</button>
+                    <span class="poetry-mini-tag is-static" data-tag-dim="{{ dim_key }}" data-tag-val="{{ tag_val }}"># {{ tag_val }}</span>
                   {% endfor %}
                 {% endif %}
               </div>
@@ -175,9 +154,8 @@
       </div>
     </div>
 
-    <!-- 舞台控制栏：三键规范 -->
+    <!-- 舞台控制栏：双键规范 -->
     <div class="poetry-stage-controls" role="toolbar" aria-label="诗斋鉴赏控制">
-      <button class="poetry-ctrl-btn is-primary" id="btnSwitchPoem" type="button">换一阕</button>
       <button class="poetry-ctrl-btn" id="btnFlipCard" type="button">展卷全篇</button>
       <button
         class="poetry-ctrl-btn{% if poem_today and liked_poem_ids and (poem_today.id in liked_poem_ids) %} is-liked{% endif %}"
@@ -189,6 +167,45 @@
         <span id="immLikeBtnText">{% if poem_today and liked_poem_ids and (poem_today.id in liked_poem_ids) %}已喜欢整首{% else %}喜欢整首{% endif %}</span>
       </button>
     </div>
+  </section>
+
+  <!-- 3.5 诗斋夜话（Evening Salon）宣纸茶案小窗 -->
+  <section class="poetry-salon-panel" id="poetrySalonPanel" data-today-poem-id="{{ poem_today.id if poem_today else 'poem_01' }}" aria-labelledby="salon-title">
+    <div class="salon-head">
+      <div class="salon-head-copy">
+        <p class="section-label">Evening Salon</p>
+        <div class="salon-title-row">
+          <h3 class="salon-title" id="salon-title">诗斋夜话</h3>
+          <span class="salon-poem-ref" id="salonCurrentPoemLabel">
+            {%- if poem_today -%}正在共读 · {{ poem_today.dynasty }} · {{ poem_today.author }}〈{{ poem_today.title }}〉{%- endif -%}
+          </span>
+          <button class="poetry-text-btn" id="btnBackToTodayPoem" type="button" hidden>← 回到今日诗笺</button>
+        </div>
+      </div>
+      <div class="salon-memory-badge" title="诗斋专属《诗话手账》已沉淀的品词记忆条数">
+        <span class="cinnabar-dot" aria-hidden="true"></span>
+        <span>诗话手账 <b id="salonMemoryCount">0</b> 则</span>
+      </div>
+    </div>
+
+    <div class="salon-messages" id="salonMessagesList" role="log" aria-live="polite">
+      <div class="salon-empty" id="salonEmptyState">
+        <p class="salon-empty-text">今日诗笺已展卷。可随时落笔与 Argon 夜话此词字句，或待晚间八点半茶熟开席。</p>
+        <button class="poetry-ctrl-btn salon-opening-btn" id="btnSalonAskOpening" type="button">请 Argon 先讲讲这首</button>
+      </div>
+    </div>
+
+    <form class="salon-composer" id="salonComposerForm">
+      <textarea
+        class="salon-input"
+        id="salonInput"
+        rows="2"
+        maxlength="2000"
+        placeholder="就这首词的字句、意象或心境，与 Argon 聊聊……（Enter 落笔，Shift+Enter 换行）"
+        aria-label="与 Argon 夜话输入区"
+      ></textarea>
+      <button class="poetry-ctrl-btn is-primary salon-send-btn" id="btnSalonSend" type="submit">落笔</button>
+    </form>
   </section>
 
   <!-- 4. 底部手抄本式「私藏册页」 -->
@@ -254,5 +271,5 @@
 {% endblock %}
 
 {% block extra_scripts %}
-<script src="{{ url_for('static', filename='js/poetry.js') }}?v=20261112v2"></script>
+<script src="{{ url_for('static', filename='js/poetry.js') }}?v=20261124-dwell5s"></script>
 {% endblock %}
