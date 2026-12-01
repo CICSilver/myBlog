@@ -1155,7 +1155,7 @@
         });
         this.inputEl.addEventListener("input", () => {
           this.inputEl.style.height = "auto";
-          const nextHeight = Math.min(160, Math.max(60, this.inputEl.scrollHeight));
+          const nextHeight = Math.min(160, Math.max(46, this.inputEl.scrollHeight));
           this.inputEl.style.height = `${nextHeight}px`;
         });
       }
@@ -1641,6 +1641,7 @@
       this.frontAuthor = rootEl.querySelector("#stageFrontAuthor");
       this.frontTags = rootEl.querySelector("#stageFrontTags");
 
+      this.backKicker = rootEl.querySelector("#stageBackKicker");
       this.backTitle = rootEl.querySelector("#stageBackTitle");
       this.backAuthor = rootEl.querySelector("#stageBackAuthor");
       this.backVerses = rootEl.querySelector("#stageBackVerses") || rootEl.querySelector("#immFullContent");
@@ -1661,7 +1662,7 @@
       this.popoverBtnText = rootEl.querySelector("#popoverBtnText");
       this.currentSelectionText = "";
 
-      this.isFlipped = false;
+      this.isFlipped = this.innerGrid ? this.innerGrid.classList.contains("is-flipped") : true;
       this.pointerStartX = 0;
       this.pointerStartY = 0;
       this._selectionCooldown = 0;
@@ -1730,7 +1731,7 @@
     backToTodayPoem() {
       if (!this.todayPoem) return;
       this.currentPoem = this.todayPoem;
-      if (this.isFlipped) {
+      if (!this.isFlipped) {
         this.toggleFlip();
       }
       this.renderCurrentPoem();
@@ -1755,12 +1756,26 @@
       }
 
       if (this.btnFlip) {
-        this.btnFlip.addEventListener("click", () => this.toggleFlip());
+        this.btnFlip.addEventListener("click", e => {
+          e.stopPropagation();
+          this.toggleFlip();
+        });
       }
 
       if (this.btnLike) {
-        this.btnLike.addEventListener("click", () => this.toggleCurrentPoemLike());
+        this.btnLike.addEventListener("click", e => {
+          e.stopPropagation();
+          this.toggleCurrentPoemLike();
+        });
       }
+
+      this.root.querySelectorAll("[data-hall-like-trigger]").forEach(el => {
+        if (el === this.btnLike) return;
+        el.addEventListener("click", e => {
+          e.stopPropagation();
+          this.toggleCurrentPoemLike();
+        });
+      });
 
       // 卡片点击与翻牌手势隔离（抵御移动端 350ms 合成点击及交互元素过滤）
       if (this.innerGrid) {
@@ -1776,8 +1791,9 @@
         });
       }
 
-      // 翻面触发器（支持 data 属性与返回提示类名）
+      // 翻面触发器（支持 data 属性与返回提示类名；#btnFlipCard 已独立监听，避免双触发）
       this.root.querySelectorAll("[data-hall-flip-trigger], .back-flip-return-hint").forEach(el => {
+        if (el === this.btnFlip) return;
         el.addEventListener("click", e => {
           if (el.tagName !== "BUTTON") {
             if (Date.now() - this._selectionCooldown < 350) return;
@@ -1993,7 +2009,8 @@
         this.innerGrid.classList.toggle("is-flipped", this.isFlipped);
       }
       if (this.btnFlip) {
-        this.btnFlip.textContent = this.isFlipped ? "返回词眼" : "展卷全篇";
+        const flipLabel = this.btnFlip.querySelector(".page-curl-label") || this.btnFlip;
+        flipLabel.textContent = this.isFlipped ? "合回词眼" : "展卷全篇";
       }
       if (this.currentPoem) {
         this.api.recordInteraction(this.currentPoem.id, "flip");
@@ -2045,25 +2062,55 @@
             tagEl.className = "poetry-mini-tag is-static";
             tagEl.setAttribute("data-tag-dim", dim);
             tagEl.setAttribute("data-tag-val", val);
-            tagEl.textContent = `# ${val}`;
+            tagEl.textContent = val;
             this.frontTags.appendChild(tagEl);
           });
         }
       }
 
+      if (this.backKicker) {
+        this.backKicker.textContent = `${poem.dynasty} · ${poem.cipai || poem.genre || "诗词"}`;
+      }
       if (this.backTitle) this.backTitle.textContent = `《${poem.title}》`;
-      if (this.backAuthor) this.backAuthor.textContent = `${poem.dynasty} · ${poem.author}`;
+      if (this.backAuthor) {
+        this.backAuthor.textContent = this.backKicker ? (poem.author || "") : `${poem.dynasty} · ${poem.author}`;
+      }
       this.renderBackVerses();
 
       const isLiked = this.likedPoemIds.has(poem.id);
-      if (this.btnLike) {
-        this.btnLike.setAttribute("data-poem-id", poem.id);
-        this.btnLike.classList.toggle("is-liked", isLiked);
-        if (this.likeText) this.likeText.textContent = isLiked ? "已喜欢整首" : "喜欢整首";
-      }
+      this.updateLikeButtonsUI(poem.id, isLiked, false);
 
       if (this.salon) {
         this.salon.onPoemChanged(poem);
+      }
+    }
+
+    updateLikeButtonsUI(poemId, isLiked, playStampAnim = false) {
+      const buttons = [];
+      if (this.btnLike) buttons.push(this.btnLike);
+      if (this.root && typeof this.root.querySelectorAll === "function") {
+        this.root.querySelectorAll("[data-hall-like-trigger]").forEach(btn => {
+          if (!buttons.includes(btn)) buttons.push(btn);
+        });
+      }
+      buttons.forEach(btn => {
+        if (poemId) btn.setAttribute("data-poem-id", poemId);
+        btn.classList.toggle("is-liked", isLiked);
+        btn.classList.toggle("is-stamped", isLiked);
+        if (playStampAnim && isLiked) {
+          btn.classList.remove("is-stamping");
+          void btn.offsetWidth;
+          btn.classList.add("is-stamping");
+        } else if (!isLiked) {
+          btn.classList.remove("is-stamping");
+        }
+        const caption = btn.querySelector(".seal-caption") || (btn === this.btnLike ? this.likeText : null);
+        if (caption) {
+          caption.textContent = isLiked ? "已落心赏印" : "落印心赏";
+        }
+      });
+      if (this.likeText && !this.likeText.closest(".seal-stamp-btn")) {
+        this.likeText.textContent = isLiked ? "已落心赏印" : "落印心赏";
       }
     }
 
@@ -2130,11 +2177,8 @@
       if (willLike) this.likedPoemIds.add(this.currentPoem.id);
       else this.likedPoemIds.delete(this.currentPoem.id);
 
-      if (this.btnLike) {
-        this.btnLike.classList.toggle("is-liked", willLike);
-        if (this.likeText) this.likeText.textContent = willLike ? "已喜欢整首" : "喜欢整首";
-      }
-      showToast(willLike ? "已将此篇收入私藏" : "已移出私藏");
+      this.updateLikeButtonsUI(this.currentPoem.id, willLike, willLike);
+      showToast(willLike ? "已钤朱砂「心赏」印" : "已拭去此笺心赏印");
 
       const updated = await this.api.togglePoemLike(this.currentPoem, willLike);
       if (updated && Array.isArray(updated.liked_poem_ids)) {

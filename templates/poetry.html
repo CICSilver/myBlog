@@ -5,7 +5,7 @@
 
 {% block extra_head %}
 <meta name="csrf-token" content="{{ csrf_token() }}">
-<link rel="stylesheet" href="{{ url_for('static', filename='css/poetry.css') }}?v=20261113-salon">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/poetry.css') }}?v=20261201-artisan">
 {% endblock %}
 
 {% block site_header %}
@@ -43,7 +43,7 @@
       </div>
       <div class="poetry-kpi">
         <b id="kpiLikedPoems">{{ liked_poem_ids | length if liked_poem_ids else 0 }}</b>
-        <span>喜欢全篇</span>
+        <span>心赏全篇</span>
       </div>
       <div class="poetry-kpi">
         <b id="kpiLikedExcerpts">{{ liked_excerpts | length if liked_excerpts else 0 }}</b>
@@ -52,14 +52,14 @@
     </div>
   </section>
 
-  <!-- 3. 核心 3D 翻牌主舞台 -->
+  <!-- 3. 核心 3D 翻牌主舞台：默认直展背面全篇宣纸花笺 -->
   <section class="poetry-stage-shell" aria-label="沉浸诗词鉴赏区">
     <div class="poetry-flip-stage">
-      <div class="poetry-flip-grid poetry-stage-card" id="immersiveCardInner">
+      <div class="poetry-flip-grid poetry-stage-card is-flipped" id="immersiveCardInner">
 
-        <!-- 卡片正面：词眼精读（初始） -->
+        <!-- 卡片正面：词眼精读 -->
         <div class="poetry-flip-face is-front">
-          <article class="poetry-stage-paper" data-hall-flip-trigger title="点击翻阅全篇精排">
+          <article class="poetry-stage-paper">
             <header class="stage-meta-top">
               <span class="stage-genre-label" id="stageGenreLabel">
                 {%- if poem_today -%}
@@ -68,7 +68,10 @@
                   北宋 · 临江仙
                 {%- endif -%}
               </span>
-              <span class="poetry-handwritten-tag" id="stageHandwrittenTag"{% if not poem_today or not poem_today.is_handwritten %} hidden{% endif %}>手抄典藏</span>
+              <div class="stage-meta-right">
+                <span class="poetry-handwritten-tag" id="stageHandwrittenTag"{% if not poem_today or not poem_today.is_handwritten %} hidden{% endif %}>手抄典藏</span>
+                <span class="stage-daily-badge">今日诗笺</span>
+              </div>
             </header>
 
             <div class="stage-front-body">
@@ -88,39 +91,61 @@
                   北宋 · 晏几道《临江仙·浅酒欲邀谁劝》
                 {%- endif -%}
               </p>
-            </div>
 
-            <footer class="stage-front-foot">
               <div class="stage-front-tags" id="stageFrontTags" aria-label="此诗意境标签">
                 {% if poem_today and poem_today.tags %}
                   {% for dim_key, tag_val in poem_today.tags.items() %}
-                    <span class="poetry-mini-tag is-static" data-tag-dim="{{ dim_key }}" data-tag-val="{{ tag_val }}"># {{ tag_val }}</span>
+                    <span class="poetry-mini-tag is-static" data-tag-dim="{{ dim_key }}" data-tag-val="{{ tag_val }}">{{ tag_val }}</span>
                   {% endfor %}
                 {% endif %}
               </div>
-              <button class="poetry-text-btn" type="button" data-hall-flip-trigger>展卷全篇 →</button>
+            </div>
+
+            <footer class="sheet-footer stage-front-foot">
+              <button
+                class="seal-stamp-btn{% if poem_today and liked_poem_ids and (poem_today.id in liked_poem_ids) %} is-liked is-stamped{% endif %}"
+                type="button"
+                data-hall-like-trigger
+                data-poem-id="{{ (poem_today.id if poem_today else 'poem_01') }}"
+                title="轻点落印或拭去心赏方印"
+              >
+                <span class="seal-square" aria-hidden="true"><span>心</span><span>赏</span></span>
+                <span class="seal-caption">{% if poem_today and liked_poem_ids and (poem_today.id in liked_poem_ids) %}已落心赏印{% else %}落印心赏{% endif %}</span>
+              </button>
+              <span class="sheet-hint">挑起右下纸角，可展卷全篇细读</span>
             </footer>
+
+            <!-- 右下自然微翘纸角翻面 -->
+            <button class="page-curl-trigger" type="button" data-hall-flip-trigger title="轻点翘起纸角，展卷全篇">
+              <span class="page-curl-label">展卷全篇</span>
+              <span class="page-curl-under" aria-hidden="true"></span>
+              <span class="page-curl-flap" aria-hidden="true"></span>
+            </button>
           </article>
         </div>
 
-        <!-- 卡片背面：全篇精排与朱砂旁批（无赏析） -->
+        <!-- 卡片背面：全篇精排与朱笔圈点（默认呈现） -->
         <div class="poetry-flip-face is-back">
           <article class="poetry-stage-paper">
             <header class="stage-back-head">
-              <div class="stage-back-head-left">
-                <h3 class="stage-back-title" id="stageBackTitle">《{{ (poem_today.title if poem_today else '临江仙·浅酒欲邀谁劝') }}》</h3>
-                <span class="stage-back-author" id="stageBackAuthor">
-                  {%- if poem_today -%}
-                    {{ poem_today.dynasty }} · {{ poem_today.author }}
-                  {%- else -%}
-                    北宋 · 晏几道
-                  {%- endif -%}
-                </span>
-              </div>
-              <button class="back-flip-return-hint" type="button" data-hall-flip-trigger>← 回到词眼</button>
+              <span class="back-cipai-kicker" id="stageBackKicker">
+                {%- if poem_today -%}
+                  {{ poem_today.dynasty }} · {{ poem_today.cipai or poem_today.genre or '诗词' }}
+                {%- else -%}
+                  北宋 · 临江仙
+                {%- endif -%}
+              </span>
+              <h3 class="stage-back-title" id="stageBackTitle">《{{ (poem_today.title if poem_today else '临江仙·浅酒欲邀谁劝') }}》</h3>
+              <span class="stage-back-author" id="stageBackAuthor">
+                {%- if poem_today -%}
+                  {{ poem_today.author }}
+                {%- else -%}
+                  晏几道
+                {%- endif -%}
+              </span>
             </header>
 
-            <!-- 全篇诗行展示区：支持单句点击圈点与局部拖选词句 -->
+            <!-- 全篇诗行展示区：自然舒展排印，支持单句点击朱笔圈点与局部拖选词句 -->
             <div class="stage-back-verses" id="stageBackVerses" role="region" aria-label="全诗正文，轻点诗句或拖选可入旁批">
               {% if poem_today and poem_today.content %}
                 {% for line in poem_today.content %}
@@ -145,27 +170,31 @@
               {% endif %}
             </div>
 
-            <footer class="stage-back-foot">
-              <span class="stage-back-hint">轻点诗句或拖选片语可标为喜欢，沉淀于下方私藏册页</span>
+            <footer class="sheet-footer stage-back-foot">
+              <!-- 左下朱砂方印（心赏整首） -->
+              <button
+                class="seal-stamp-btn{% if poem_today and liked_poem_ids and (poem_today.id in liked_poem_ids) %} is-liked is-stamped{% endif %}"
+                id="btnImmLike"
+                type="button"
+                data-poem-id="{{ (poem_today.id if poem_today else 'poem_01') }}"
+                title="轻点落印或拭去心赏方印"
+              >
+                <span class="seal-square" aria-hidden="true"><span>心</span><span>赏</span></span>
+                <span class="seal-caption" id="immLikeBtnText">{% if poem_today and liked_poem_ids and (poem_today.id in liked_poem_ids) %}已落心赏印{% else %}落印心赏{% endif %}</span>
+              </button>
+              <span class="sheet-hint stage-back-hint">轻点任意词句可落朱笔圈点，拖选片语可摘入下方册页</span>
             </footer>
+
+            <!-- 右下自然微翘纸角翻面（合回词眼） -->
+            <button class="page-curl-trigger" id="btnFlipCard" type="button" title="轻点翘起纸角，合回词眼">
+              <span class="page-curl-label" id="flipCardLabel">合回词眼</span>
+              <span class="page-curl-under" aria-hidden="true"></span>
+              <span class="page-curl-flap" aria-hidden="true"></span>
+            </button>
           </article>
         </div>
 
       </div>
-    </div>
-
-    <!-- 舞台控制栏：双键规范 -->
-    <div class="poetry-stage-controls" role="toolbar" aria-label="诗斋鉴赏控制">
-      <button class="poetry-ctrl-btn" id="btnFlipCard" type="button">展卷全篇</button>
-      <button
-        class="poetry-ctrl-btn{% if poem_today and liked_poem_ids and (poem_today.id in liked_poem_ids) %} is-liked{% endif %}"
-        id="btnImmLike"
-        type="button"
-        data-poem-id="{{ (poem_today.id if poem_today else 'poem_01') }}"
-      >
-        <span class="cinnabar-dot" aria-hidden="true"></span>
-        <span id="immLikeBtnText">{% if poem_today and liked_poem_ids and (poem_today.id in liked_poem_ids) %}已喜欢整首{% else %}喜欢整首{% endif %}</span>
-      </button>
     </div>
   </section>
 
@@ -199,63 +228,68 @@
       <textarea
         class="salon-input"
         id="salonInput"
-        rows="2"
+        rows="1"
         maxlength="2000"
-        placeholder="就这首词的字句、意象或心境，与 Argon 聊聊……（Enter 落笔，Shift+Enter 换行）"
+        placeholder="就这阕词的字句、意象或心境，落笔聊聊……（Enter 落笔，Shift+Enter 换行）"
         aria-label="与 Argon 夜话输入区"
       ></textarea>
       <button class="poetry-ctrl-btn is-primary salon-send-btn" id="btnSalonSend" type="submit">落笔</button>
     </form>
   </section>
 
-  <!-- 4. 底部手抄本式「私藏册页」 -->
-  <section class="poetry-notebook-panel" aria-labelledby="notebook-title">
-    <div class="notebook-head">
-      <div class="notebook-head-copy">
-        <p class="section-label">Private Marginalia</p>
-        <h3 class="notebook-title" id="notebook-title">私藏册页</h3>
-      </div>
-      <div class="poetry-seg-switch" role="tablist" aria-label="私藏分类切换">
-        <button class="poetry-seg-btn is-active" id="tabExcerpts" type="button" role="tab" aria-selected="true" aria-controls="notebookExcerptsList">
-          朱砂旁批 (<span id="countExcerpts">{{ liked_excerpts | length if liked_excerpts else 0 }}</span>)
-        </button>
-        <button class="poetry-seg-btn" id="tabPoems" type="button" role="tab" aria-selected="false" aria-controls="notebookPoemsList">
-          喜欢全篇 (<span id="countPoems">{{ liked_poem_ids | length if liked_poem_ids else 0 }}</span>)
-        </button>
-      </div>
+  <!-- 4. 底部手抄本式「私藏册页」（四针眼线装 + 纸质索引耳签） -->
+  <section class="notebook-wrap" aria-labelledby="notebook-title">
+    <div class="notebook-ear-tabs" role="tablist" aria-label="私藏分类切换">
+      <button class="poetry-seg-btn notebook-ear is-active" id="tabExcerpts" type="button" role="tab" aria-selected="true" aria-controls="notebookExcerptsList">
+        朱砂旁批 (<span id="countExcerpts">{{ liked_excerpts | length if liked_excerpts else 0 }}</span>)
+      </button>
+      <button class="poetry-seg-btn notebook-ear" id="tabPoems" type="button" role="tab" aria-selected="false" aria-controls="notebookPoemsList">
+        心赏全篇 (<span id="countPoems">{{ liked_poem_ids | length if liked_poem_ids else 0 }}</span>)
+      </button>
     </div>
 
-    <!-- 旁批列表（手抄横线本风） -->
-    <div class="notebook-pane is-active" id="notebookExcerptsList" role="tabpanel" aria-labelledby="tabExcerpts">
-      <p class="notebook-empty-tip" id="excerptsEmptyTip"{% if liked_excerpts %} hidden{% endif %}>
-        尚未留下朱砂旁批。在上方诗篇背面轻点任意诗行或拖选片语，即可摘录于此。
-      </p>
-      <div class="notebook-list-body" id="excerptsListBody">
-        {% if liked_excerpts %}
-          {% for exc in liked_excerpts %}
-            <article class="notebook-item" data-poem-id="{{ exc.poem_id }}" data-excerpt-text="{{ exc.text }}">
-              <div class="notebook-item-main" role="button" tabindex="0" title="在上方卡片中查看此诗">
-                <span class="cinnabar-dot" aria-hidden="true"></span>
-                <p class="notebook-item-quote">{{ exc.text }}</p>
-                <span class="notebook-item-source">〈{{ exc.poem_title or exc.title or '诗篇' }}〉{{ exc.poem_author or exc.author or '' }}</span>
-              </div>
-              <button class="poetry-text-btn is-faint btn-remove-excerpt" type="button" data-poem-id="{{ exc.poem_id }}" data-text="{{ exc.text }}">移出</button>
-            </article>
-          {% endfor %}
-        {% endif %}
+    <div class="poetry-notebook-panel" data-stitched-notebook>
+      <div class="book-stitches" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+      <div class="notebook-head">
+        <div class="notebook-head-copy">
+          <p class="section-label">Private Marginalia</p>
+          <h3 class="notebook-title" id="notebook-title">私藏册页</h3>
+        </div>
+        <span class="sheet-hint">四针线装 · 点句可映照上笺</span>
       </div>
-    </div>
 
-    <!-- 喜欢全篇列表 -->
-    <div class="notebook-pane" id="notebookPoemsList" role="tabpanel" aria-labelledby="tabPoems" hidden>
-      <p class="notebook-empty-tip" id="poemsEmptyTip"{% if liked_poem_ids %} hidden{% endif %}>
-        尚未收藏全篇。点击「喜欢整首」即可入册。
-      </p>
-      <div class="notebook-list-body" id="poemsListBody"></div>
+      <!-- 旁批列表（手抄横线本风） -->
+      <div class="notebook-pane is-active" id="notebookExcerptsList" role="tabpanel" aria-labelledby="tabExcerpts">
+        <p class="notebook-empty-tip" id="excerptsEmptyTip"{% if liked_excerpts %} hidden{% endif %}>
+          尚未留下朱砂旁批。在上方诗篇背面轻点任意诗行或拖选片语，即可摘录于此。
+        </p>
+        <div class="notebook-list-body" id="excerptsListBody">
+          {% if liked_excerpts %}
+            {% for exc in liked_excerpts %}
+              <article class="notebook-item" data-poem-id="{{ exc.poem_id }}" data-excerpt-text="{{ exc.text }}">
+                <div class="notebook-item-main" role="button" tabindex="0" title="在上方卡片中查看此诗">
+                  <span class="cinnabar-dot" aria-hidden="true"></span>
+                  <p class="notebook-item-quote">{{ exc.text }}</p>
+                  <span class="notebook-item-source">〈{{ exc.poem_title or exc.title or '诗篇' }}〉{{ exc.poem_author or exc.author or '' }}</span>
+                </div>
+                <button class="poetry-text-btn is-faint btn-remove-excerpt" type="button" data-poem-id="{{ exc.poem_id }}" data-text="{{ exc.text }}">移出</button>
+              </article>
+            {% endfor %}
+          {% endif %}
+        </div>
+      </div>
+
+      <!-- 心赏全篇列表 -->
+      <div class="notebook-pane" id="notebookPoemsList" role="tabpanel" aria-labelledby="tabPoems" hidden>
+        <p class="notebook-empty-tip" id="poemsEmptyTip"{% if liked_poem_ids %} hidden{% endif %}>
+          尚未落心赏印。点上方诗笺左下角的方印即可收录。
+        </p>
+        <div class="notebook-list-body" id="poemsListBody"></div>
+      </div>
     </div>
   </section>
 
-  <!-- 划词选中微型浮标（墨签） -->
+  <!-- 划词选中微型浮标（朱笔签） -->
   <div class="poetry-selection-popover excerpt-selection-popover" id="excerptPopover" hidden aria-hidden="true">
     <button class="poetry-popover-btn popover-cinnabar-btn" id="btnPopoverExcerptLike" type="button">
       <span class="cinnabar-dot" aria-hidden="true"></span>
@@ -271,5 +305,5 @@
 {% endblock %}
 
 {% block extra_scripts %}
-<script src="{{ url_for('static', filename='js/poetry.js') }}?v=20261124-dwell5s"></script>
+<script src="{{ url_for('static', filename='js/poetry.js') }}?v=20261201-artisan"></script>
 {% endblock %}

@@ -2936,5 +2936,297 @@ class TestPoetrySalonDaemonAsync(unittest.TestCase):
         self.assertEqual(stale["job_status"], "error")
 
 
+class TestPoetryArtisanRedesign(unittest.TestCase):
+    """维度 10：诗斋器物美学重设计、默认直展全篇与双面器物联动校验"""
+
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.user_data_path = Path(self.temp_dir.name) / "poetry_user_data.json"
+        self.lock_path = Path(self.temp_dir.name) / ".poetry_user_data.lock"
+        self.app = create_app()
+        self.app.config["TESTING"] = True
+        self.app.config["POETRY_ALLOW_ANONYMOUS_WRITE"] = True
+        self.app.config["POETRY_USER_DATA_PATH"] = str(self.user_data_path)
+        self.test_manager = PoetryManager(
+            poems_path=str(REAL_POEMS_PATH),
+            user_data_path=str(self.user_data_path),
+            lock_path=str(self.lock_path),
+        )
+        self.manager_patcher = patch("app.routes.get_poetry_manager", return_value=self.test_manager)
+        self.manager_patcher.start()
+        self.client = self.app.test_client()
+
+    def tearDown(self):
+        self.manager_patcher.stop()
+        self.temp_dir.cleanup()
+
+    def test_poetry_hall_defaults_to_full_poem_expanded_while_homepage_stays_front(self):
+        """/poetry 默认直展背面全篇（#immersiveCardInner 含 is-flipped），首页卡片仍默认词眼正面"""
+        fake_blogs = [
+            {
+                "title": "测试文章",
+                "year": "2026",
+                "month": "11",
+                "html_title": "test-blog",
+                "content": "测试正文",
+                "date": "2026-11-12",
+                "category": "随笔",
+            }
+        ]
+        with patch("app.routes.dbHelper.get_recent_blogs", return_value=fake_blogs), \
+             patch("app.routes.dbHelper.get_all_categories", return_value=[{"name": "随笔", "num": 1}]), \
+             patch("app.routes.dbHelper.get_all_date", return_value=[{"year": "2026", "month": "11", "num": 1}]):
+            home_html = self.client.get("/").get_data(as_text=True)
+
+        self.assertIn('class="poetry-flip-grid" id="sidebarCardInner"', home_html)
+
+        with self.client.session_transaction() as sess:
+            sess[ADMIN_SESSION_KEY] = True
+        hall_html = self.client.get("/poetry").get_data(as_text=True)
+
+        self.assertIn('class="poetry-flip-grid poetry-stage-card is-flipped" id="immersiveCardInner"', hall_html)
+        self.assertNotIn("poetry-stage-controls", hall_html)
+        self.assertIn("poetry.css?v=20261201-artisan", hall_html)
+        self.assertIn("poetry.js?v=20261201-artisan", hall_html)
+        self.assertIn('class="page-curl-trigger" id="btnFlipCard"', hall_html)
+        self.assertNotIn('id="btnFlipCard" type="button" data-hall-flip-trigger', hall_html)
+        self.assertIn('id="flipCardLabel">合回词眼</span>', hall_html)
+        self.assertIn("data-hall-flip-trigger", hall_html)
+        self.assertIn("seal-stamp-btn", hall_html)
+        self.assertIn("data-hall-like-trigger", hall_html)
+        self.assertIn('id="btnImmLike"', hall_html)
+        self.assertIn('class="poetry-notebook-panel"', hall_html)
+        self.assertIn("data-stitched-notebook", hall_html)
+        self.assertIn("book-stitches", hall_html)
+        self.assertIn("notebook-ear-tabs", hall_html)
+
+    def test_poetry_css_removes_verse_scrollbox_and_rectangular_highlight(self):
+        """poetry.css 中 .stage-back-verses 无 max-height/overflow-y 截断且圈点无矩形底框"""
+        css_text = (PROJECT_ROOT / "static" / "css" / "poetry.css").read_text(encoding="utf-8")
+        self.assertNotIn("max-height: 380px;", css_text)
+        self.assertIn(".page-curl-trigger", css_text)
+        self.assertIn(".seal-stamp-btn", css_text)
+        self.assertIn(".poetry-notebook-panel::before", css_text)
+        self.assertIn(".verse-line-text::after", css_text)
+
+    def test_frontend_js_poetry_hall_defaults_flipped_preserves_curl_and_syncs_seals(self):
+        """调用 Node.js 验证 PoetryHallApp 默认全篇展开、backToTodayPoem 保持展开、翻面不破坏翘角与双面方印同步"""
+        node_bin = "/root/.nvm/versions/node/v24.12.0/bin/node"
+        if not os.path.exists(node_bin):
+            node_bin = shutil.which("node")
+        if not node_bin:
+            self.skipTest("Node.js 不可用")
+
+        js_path = PROJECT_ROOT / "static" / "js" / "poetry.js"
+        script = f"""
+const assert = require("assert");
+const store = {{}};
+global.localStorage = {{
+  getItem: (k) => (Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null),
+  setItem: (k, v) => {{ store[k] = String(v); }},
+}};
+global.window = {{
+  innerWidth: 1280,
+  location: {{ pathname: "/poetry", search: "" }},
+  history: {{ replaceState: () => {{}} }},
+  getSelection: () => ({{ isCollapsed: true, rangeCount: 0, toString: () => "" }}),
+  addEventListener: () => {{}},
+  removeEventListener: () => {{}},
+}};
+
+function makeEl(id, tag = "div", initialClasses = []) {{
+  const el = {{
+    id,
+    tagName: tag.toUpperCase(),
+    textContent: "",
+    _innerHTML: "",
+    hidden: false,
+    offsetWidth: 40,
+    style: {{}},
+    attrs: {{}},
+    children: [],
+    listeners: {{}},
+    classList: {{
+      _set: new Set(initialClasses),
+      add(...cls) {{ cls.forEach(c => this._set.add(c)); }},
+      remove(...cls) {{ cls.forEach(c => this._set.delete(c)); }},
+      toggle(c, force) {{
+        if (force === true) {{ this._set.add(c); return true; }}
+        if (force === false) {{ this._set.delete(c); return false; }}
+        if (this._set.has(c)) {{ this._set.delete(c); return false; }}
+        this._set.add(c); return true;
+      }},
+      contains(c) {{ return this._set.has(c); }}
+    }},
+    setAttribute(k, v) {{ this.attrs[k] = String(v); }},
+    getAttribute(k) {{ return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; }},
+    addEventListener(ev, fn) {{ (this.listeners[ev] = this.listeners[ev] || []).push(fn); }},
+    appendChild(child) {{ this.children.push(child); return child; }},
+    contains() {{ return false; }},
+    closest() {{ return null; }},
+    scrollIntoView() {{}},
+    querySelector(sel) {{
+      if (sel === ".page-curl-label") return this._curlLabel || null;
+      if (sel === ".seal-caption") return this._sealCaption || null;
+      return null;
+    }},
+    querySelectorAll() {{ return []; }}
+  }};
+  Object.defineProperty(el, "innerHTML", {{
+    get() {{ return this._innerHTML; }},
+    set(v) {{ this._innerHTML = String(v); }}
+  }});
+  return el;
+}}
+
+const flipLabel = makeEl("flipCardLabel", "span");
+flipLabel.textContent = "合回词眼";
+const btnFlipCard = makeEl("btnFlipCard", "button", ["page-curl-trigger"]);
+btnFlipCard._curlLabel = flipLabel;
+
+const backSealCaption = makeEl("immLikeBtnText", "span");
+backSealCaption.textContent = "落印心赏";
+const btnImmLike = makeEl("btnImmLike", "button", ["seal-stamp-btn"]);
+btnImmLike.setAttribute("data-poem-id", "poem_01");
+btnImmLike._sealCaption = backSealCaption;
+
+const frontSealCaption = makeEl("", "span");
+frontSealCaption.textContent = "落印心赏";
+const frontLikeTrigger = makeEl("", "button", ["seal-stamp-btn"]);
+frontLikeTrigger.setAttribute("data-poem-id", "poem_01");
+frontLikeTrigger._sealCaption = frontSealCaption;
+
+const innerGrid = makeEl("immersiveCardInner", "div", ["poetry-flip-grid", "poetry-stage-card", "is-flipped"]);
+const backVerses = makeEl("stageBackVerses", "div");
+const backKicker = makeEl("stageBackKicker", "span");
+const backTitle = makeEl("stageBackTitle", "h3");
+const backAuthor = makeEl("stageBackAuthor", "span");
+const genreLabel = makeEl("stageGenreLabel", "span");
+const quoteLines = makeEl("stageQuoteLines", "blockquote");
+const frontAuthor = makeEl("stageFrontAuthor", "p");
+const frontTags = makeEl("stageFrontTags", "div");
+const toastEl = makeEl("toastNotice", "div");
+const toastMsg = makeEl("toastMessage", "span");
+toastEl.querySelector = () => toastMsg;
+
+const nodeById = {{
+  immersiveCardInner: innerGrid,
+  btnFlipCard,
+  btnImmLike,
+  immLikeBtnText: backSealCaption,
+  stageBackKicker: backKicker,
+  stageBackTitle: backTitle,
+  stageBackAuthor: backAuthor,
+  stageBackVerses: backVerses,
+  stageGenreLabel: genreLabel,
+  stageQuoteLines: quoteLines,
+  stageFrontAuthor: frontAuthor,
+  stageFrontTags: frontTags,
+}};
+
+const rootEl = makeEl("poetryHall", "main");
+rootEl.querySelector = (sel) => nodeById[sel.replace(/^#/, "")] || null;
+rootEl.querySelectorAll = (sel) => {{
+  if (sel === "[data-hall-like-trigger]") return [frontLikeTrigger];
+  return [];
+}};
+
+global.document = {{
+  visibilityState: "visible",
+  createElement: (tag) => makeEl("", tag),
+  getElementById: (id) => (id === "toastNotice" ? toastEl : (id === "toastMessage" ? toastMsg : null)),
+  addEventListener: () => {{}},
+  removeEventListener: () => {{}},
+}};
+
+const {{ PoetryHallApp }} = require({json.dumps(str(js_path))});
+const poems = [
+  {{
+    id: "poem_01",
+    title: "临江仙·浅酒欲邀谁劝",
+    author: "晏几道",
+    dynasty: "北宋",
+    cipai: "临江仙",
+    highlight: "浅酒欲邀谁劝，深情惟有君知。",
+    content: ["浅酒欲邀谁劝，深情惟有君知。"],
+    tags: {{ style: "清丽婉约" }},
+    is_handwritten: true,
+  }},
+  {{
+    id: "poem_02",
+    title: "江城子",
+    author: "卢祖皋",
+    dynasty: "南宋",
+    cipai: "江城子",
+    highlight: "载酒买花年少事",
+    content: ["画楼帘幕卷新晴。"],
+    tags: {{ style: "清疏" }},
+    is_handwritten: false,
+  }},
+];
+let likedIds = [];
+const mockApi = {{
+  isAuthenticated: true,
+  async getDataset() {{ return {{ poems, total: 2 }}; }},
+  async getPreferences() {{ return {{ liked_poem_ids: likedIds.slice(), liked_excerpts: [], tag_weights: {{}}, seen_counts: {{}}, recent_seen_ids: [] }}; }},
+  recordEffectiveDwell() {{ return null; }},
+  recordInteraction() {{}},
+  async togglePoemLike(poem, willLike) {{
+    likedIds = willLike ? [poem.id] : [];
+    return {{ liked_poem_ids: likedIds.slice(), tag_weights: {{}} }};
+  }},
+}};
+
+(async () => {{
+  const app = new PoetryHallApp(rootEl, mockApi);
+  await new Promise(r => setTimeout(r, 20));
+
+  assert.strictEqual(app.isFlipped, true, "PoetryHallApp must default to flipped full poem");
+  assert.strictEqual(innerGrid.classList.contains("is-flipped"), true);
+  assert.strictEqual(backKicker.textContent, "北宋 · 临江仙");
+  assert.strictEqual(backAuthor.textContent, "晏几道");
+
+  // 翻回正面词眼，不应覆写 btnFlipCard 本身而应只更新 flipLabel
+  app.toggleFlip();
+  assert.strictEqual(app.isFlipped, false);
+  assert.strictEqual(flipLabel.textContent, "展卷全篇");
+  assert.strictEqual(btnFlipCard.textContent, "", "must not overwrite btnFlipCard inner DOM");
+
+  // backToTodayPoem 应确保回到今日诗笺时仍保持全篇展开态
+  app.currentPoem = poems[1];
+  app.backToTodayPoem();
+  assert.strictEqual(app.currentPoem.id, "poem_01");
+  assert.strictEqual(app.isFlipped, true, "backToTodayPoem must restore full poem expanded state");
+  assert.strictEqual(flipLabel.textContent, "合回词眼");
+
+  // 双面朱砂方印同步落印与取消
+  await app.toggleCurrentPoemLike();
+  assert.strictEqual(btnImmLike.classList.contains("is-liked"), true);
+  assert.strictEqual(btnImmLike.classList.contains("is-stamped"), true);
+  assert.strictEqual(frontLikeTrigger.classList.contains("is-liked"), true);
+  assert.strictEqual(frontLikeTrigger.classList.contains("is-stamped"), true);
+  assert.strictEqual(backSealCaption.textContent, "已落心赏印");
+  assert.strictEqual(frontSealCaption.textContent, "已落心赏印");
+
+  await app.toggleCurrentPoemLike();
+  assert.strictEqual(btnImmLike.classList.contains("is-liked"), false);
+  assert.strictEqual(frontLikeTrigger.classList.contains("is-liked"), false);
+  assert.strictEqual(backSealCaption.textContent, "落印心赏");
+  assert.strictEqual(frontSealCaption.textContent, "落印心赏");
+
+  app.dwellTracker.destroy();
+  console.log("ARTISAN_REDESIGN_JS_OK");
+}})();
+"""
+        proc = subprocess.run(
+            [node_bin, "-e", script],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        self.assertEqual(proc.returncode, 0, f"Node artisan test failed:\nSTDOUT: {proc.stdout}\nSTDERR: {proc.stderr}")
+        self.assertIn("ARTISAN_REDESIGN_JS_OK", proc.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()
