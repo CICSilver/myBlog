@@ -357,7 +357,7 @@ class HomepageCoverRenderingTest(unittest.TestCase):
         self.assertIsNotNone(nav_match)
         nav_body = nav_match.group("body")
         labels = re.findall(r'<button[^>]*role="menuitem"[^>]*>(.*?)</button>', nav_body, re.S)
-        self.assertEqual([item.strip() for item in labels], ["写作", "日记", "健身", "诗斋", "管理", "退出"])
+        self.assertEqual([item.strip() for item in labels], ["写作", "日记", "健身", "诗斋", "书房", "管理", "退出"])
         for forbidden in ("体检", "浏览量", "点卡"):
             self.assertNotIn(forbidden, nav_body)
 

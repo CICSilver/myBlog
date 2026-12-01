@@ -61,6 +61,8 @@ def create_app():
     app.config["BLOG_DIARY_IMAGE_MAX_BYTES"] = int(
         _get_config_value(app, "BLOG_DIARY_IMAGE_MAX_BYTES", 10 * 1024 * 1024)
     )
+    app.config["BLOG_BOOKS_DIR"] = _get_books_dir(app)
+    app.config["BLOG_BOOK_MAX_BYTES"] = _get_book_max_bytes(app)
     app.config["BLOG_TIMEZONE"] = _get_config_value(
         app,
         "BLOG_TIMEZONE",
@@ -200,6 +202,27 @@ def _get_article_image_upload_dir(app):
 
 def _get_article_image_max_bytes(app):
     return int(_get_config_value(app, "BLOG_ARTICLE_IMAGE_MAX_BYTES", 10 * 1024 * 1024))
+
+
+def _get_books_dir(app):
+    configured = _get_config_value(app, "BLOG_BOOKS_DIR")
+    if configured:
+        return configured
+
+    history_dir = app.config.get("BLOG_CONTENT_HISTORY_DIR")
+    if not _is_development(app) and history_dir:
+        from pathlib import Path
+
+        resolved_history = Path(history_dir).resolve()
+        resolved_root = Path(project_root).resolve()
+        if not resolved_history.is_relative_to(resolved_root):
+            return os.path.join(os.path.dirname(os.path.abspath(history_dir)), "books")
+
+    return os.path.join(project_root, "instance", "books")
+
+
+def _get_book_max_bytes(app):
+    return int(_get_config_value(app, "BLOG_BOOK_MAX_BYTES", 60 * 1024 * 1024))
 
 
 def _register_history_commands(app):

@@ -208,6 +208,10 @@ function navigateToPoetry() {
     window.location.href = '/poetry';
 }
 
+function navigateToStudy() {
+    window.location.href = '/study';
+}
+
 function navigateToFitness() {
     window.location.href = '/fitness';
 }

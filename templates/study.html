@@ -1,0 +1,239 @@
+{% extends "base.html" %}
+
+{% block title %}书房 | {{ site_name }}{% endblock %}
+{% block body_class %}study-page{% endblock %}
+
+{% block extra_head %}
+<meta name="csrf-token" content="{{ csrf_token() }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/study.css') }}?v=20261201">
+{% endblock %}
+
+{% block site_header %}
+  {% set site_cover_title_id = "study-cover-title" %}
+  {% set site_cover_title_tag = "h1" %}
+  {% set site_cover_section_title = "书房" %}
+  {% set site_cover_note = "灯下展卷，字里行间。" %}
+  {% set site_cover_menu_id = "study-admin-bookmark-menu" %}
+  {% include "_site_header.html" %}
+{% endblock %}
+
+{% block content %}
+{% set dash = dashboard if dashboard is defined and dashboard else {} %}
+{% set summary = dash.get('summary', {}) if dash is mapping else {} %}
+{% set initial_books = dash.get('books', []) if dash is mapping else [] %}
+<main class="study-shell" id="studyShelfApp" aria-labelledby="study-page-title">
+  <!-- 1. 顶部总览 -->
+  <section class="study-overview" aria-labelledby="study-page-title">
+    <div class="study-overview-copy">
+      <p class="section-label">Private Reading Room</p>
+      <div class="study-title-row">
+        <h2 id="study-page-title">书房</h2>
+        <a class="study-back-link" href="{{ url_for('main.index') }}">← 返回归档</a>
+      </div>
+      <p class="study-note">收几册手头常翻的书，白天偷半盏茶的工夫，夜里接续纸页的余温。</p>
+    </div>
+
+    <div class="study-kpis" aria-label="书房藏书与阅读统计">
+      <div class="study-kpi">
+        <b id="kpiBookCount">{{ summary.get('total_books', summary.get('book_count', initial_books | length)) }}</b>
+        <span>架上藏书</span>
+      </div>
+      <div class="study-kpi">
+        <b id="kpiTotalHours">{{ summary.get('total_reading_hours_label', '%.1fh' | format(summary.get('total_reading_hours', 0) | float)) }}</b>
+        <span>累计共读</span>
+      </div>
+      <div class="study-kpi">
+        <b id="kpiBookmarkCount">{{ summary.get('total_bookmarks', summary.get('bookmark_count', 0)) }}</b>
+        <span>夹入书签</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. 案头摊开（On The Desk） -->
+  <section id="deskReadingSection" aria-label="案头摊开"></section>
+
+  <!-- 3. 案边木架（Wooden Bookshelf） -->
+  <section class="bookshelf-section" aria-labelledby="bookshelf-title">
+    <div class="bookshelf-head">
+      <div>
+        <p class="section-label">Wooden Bookshelf</p>
+        <h3 id="bookshelf-title">案边木架</h3>
+      </div>
+      <div class="shelf-filter-tabs" role="tablist" aria-label="藏书筛选">
+        <button class="shelf-filter-btn is-active" data-filter="all" type="button" role="tab" aria-selected="true">全部</button>
+        <button class="shelf-filter-btn" data-filter="reading" type="button" role="tab" aria-selected="false">在读</button>
+        <button class="shelf-filter-btn" data-filter="finished" type="button" role="tab" aria-selected="false">已读完</button>
+        <button class="shelf-filter-btn" data-filter="sync" type="button" role="tab" aria-selected="false">接力实体</button>
+      </div>
+    </div>
+
+    <div class="wooden-shelf-case">
+      <div class="shelf-row" id="shelfGrid"></div>
+      <div class="shelf-plank">
+        <span class="shelf-plank-label">胡桃木格 · 悬停抽卷</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. 阅历清册（Reading Chronicle） -->
+  <section class="chronicle-panel" aria-label="阅历清册">
+    <div class="chronicle-block">
+      <div class="chronicle-head">
+        <div>
+          <p class="section-label">Reading Hours</p>
+          <h3>各卷沉潜</h3>
+        </div>
+        <span class="chronicle-sub">仅计前台活跃阅读时间</span>
+      </div>
+      <div class="time-bars" id="timeBarsList"></div>
+    </div>
+
+    <div class="chronicle-block">
+      <div class="chronicle-head">
+        <div>
+          <p class="section-label">Reading Cadence</p>
+          <h3>近八周阅历</h3>
+        </div>
+        <span class="chronicle-sub" id="heatCadenceSummary">本周已读 0m · 连续 0 天</span>
+      </div>
+      <div class="heatmap-grid" id="heatmapGrid" role="grid" aria-label="近八周每日阅读热力图"></div>
+      <div class="heatmap-legend">
+        <span id="heatHoverTip">悬停格子可看当日阅读时长</span>
+        <span class="heatmap-scale" aria-hidden="true">
+          浅
+          <i style="background:var(--surface-muted);border:1px solid var(--line)"></i>
+          <i style="background:rgba(158, 85, 45, 0.22)"></i>
+          <i style="background:rgba(158, 85, 45, 0.48)"></i>
+          <i style="background:rgba(166, 64, 44, 0.74)"></i>
+          <i style="background:var(--cinnabar)"></i>
+          深
+        </span>
+      </div>
+    </div>
+  </section>
+</main>
+
+<!-- 藏书登记卡弹窗（上传 EPUB 入架） -->
+<div class="modal-overlay" id="uploadModal" hidden>
+  <form class="exlibris-modal" id="uploadBookForm" role="dialog" aria-modal="true" aria-labelledby="exlibrisTitle">
+    <div class="exlibris-head">
+      <div>
+        <p class="section-label">Ex Libris · 添置新卷</p>
+        <h3 id="exlibrisTitle">藏书入架</h3>
+      </div>
+      <button type="button" class="bm-remove-btn" id="closeUploadModalBtn" aria-label="关闭弹窗" style="font-size:1rem">✕</button>
+    </div>
+
+    <label class="exlibris-dropzone" id="uploadDropzone" for="epubFileInput">
+      <strong style="font-family:var(--font-display);font-size:1rem;color:var(--accent-strong)" id="uploadFileName">点选或拖入 .epub 书稿</strong>
+      <span style="font-size:0.78rem;color:var(--ink-faint)" id="uploadSizeHint">仅支持 EPUB 格式 · 上限 {{ max_book_mb | default(60) }} MB</span>
+      <input id="epubFileInput" name="file" type="file" accept=".epub,application/epub+zip" hidden>
+    </label>
+
+    <div class="exlibris-field">
+      <label for="inputBookTitle">书名（留空则优先读取 EPUB 内部书名）</label>
+      <input id="inputBookTitle" name="title" type="text" maxlength="120" placeholder="可留空自动解析，或手写覆盖书名">
+      <div class="exlibris-hint-row" id="titleSuggestionRow" hidden>
+        <span id="titleSuggestionText"></span>
+        <button type="button" class="exlibris-link-btn" id="applySuggestedTitleBtn">填入此书名</button>
+      </div>
+    </div>
+
+    <div class="exlibris-field">
+      <label for="inputBookAuthor">作者 / 译者（留空则读取 EPUB 元数据）</label>
+      <input id="inputBookAuthor" name="author" type="text" maxlength="80" placeholder="可留空自动解析，或手写覆盖作者">
+    </div>
+
+    <div class="exlibris-field">
+      <label>古典布面封皮色系（无内嵌封面时生效）</label>
+      <div class="tone-picker" id="uploadTonePicker" role="radiogroup" aria-label="封皮色系">
+        <button type="button" class="tone-swatch-btn tone-pine is-active" data-tone="tone-pine" aria-label="松烟青" title="松烟青"></button>
+        <button type="button" class="tone-swatch-btn tone-slate" data-tone="tone-slate" aria-label="青石蓝" title="青石蓝"></button>
+        <button type="button" class="tone-swatch-btn tone-umber" data-tone="tone-umber" aria-label="胡桃褐" title="胡桃褐"></button>
+        <button type="button" class="tone-swatch-btn tone-claret" data-tone="tone-claret" aria-label="绛紫红" title="绛紫红"></button>
+        <button type="button" class="tone-swatch-btn tone-indigo" data-tone="tone-indigo" aria-label="靛蓝墨" title="靛蓝墨"></button>
+        <button type="button" class="tone-swatch-btn tone-ochre" data-tone="tone-ochre" aria-label="秋香赭" title="秋香赭"></button>
+      </div>
+    </div>
+
+    <label class="exlibris-check">
+      <input type="checkbox" id="inputBookSyncPaper" name="sync_paper">
+      <span>与家中实体书接力阅读（标记为「接力实体」）</span>
+    </label>
+
+    <div class="exlibris-upload-status" id="uploadStatusBanner" hidden></div>
+
+    <div class="exlibris-actions">
+      <button type="button" class="btn-ink-ghost" id="cancelUploadBtn">暂不入架</button>
+      <button type="submit" class="btn-ink-primary" id="submitUploadBtn">登记入架</button>
+    </div>
+  </form>
+</div>
+
+<!-- 藏书修润编辑弹窗 -->
+<div class="modal-overlay" id="editBookModal" hidden>
+  <form class="exlibris-modal" id="editBookForm" role="dialog" aria-modal="true" aria-labelledby="editBookTitle">
+    <div class="exlibris-head">
+      <div>
+        <p class="section-label">Catalog Edit · 藏书修润</p>
+        <h3 id="editBookTitle">修润藏书录</h3>
+      </div>
+      <button type="button" class="bm-remove-btn" id="closeEditModalBtn" aria-label="关闭弹窗" style="font-size:1rem">✕</button>
+    </div>
+
+    <div class="exlibris-field">
+      <label for="editBookTitleInput">书名</label>
+      <input id="editBookTitleInput" type="text" maxlength="120" required>
+    </div>
+
+    <div class="exlibris-field">
+      <label for="editBookAuthorInput">作者 / 译者</label>
+      <input id="editBookAuthorInput" type="text" maxlength="80">
+    </div>
+
+    <div class="exlibris-field">
+      <label>阅读状态</label>
+      <div class="exlibris-status-segs" id="editStatusSegs">
+        <button type="button" data-status="unread">未读</button>
+        <button type="button" data-status="reading" class="is-active">在读</button>
+        <button type="button" data-status="finished">已读完</button>
+      </div>
+    </div>
+
+    <div class="exlibris-field">
+      <label>古典布面封皮色系</label>
+      <div class="tone-picker" id="editTonePicker" role="radiogroup" aria-label="编辑封皮色系">
+        <button type="button" class="tone-swatch-btn tone-pine" data-tone="tone-pine" aria-label="松烟青" title="松烟青"></button>
+        <button type="button" class="tone-swatch-btn tone-slate" data-tone="tone-slate" aria-label="青石蓝" title="青石蓝"></button>
+        <button type="button" class="tone-swatch-btn tone-umber" data-tone="tone-umber" aria-label="胡桃褐" title="胡桃褐"></button>
+        <button type="button" class="tone-swatch-btn tone-claret" data-tone="tone-claret" aria-label="绛紫红" title="绛紫红"></button>
+        <button type="button" class="tone-swatch-btn tone-indigo" data-tone="tone-indigo" aria-label="靛蓝墨" title="靛蓝墨"></button>
+        <button type="button" class="tone-swatch-btn tone-ochre" data-tone="tone-ochre" aria-label="秋香赭" title="秋香赭"></button>
+      </div>
+    </div>
+
+    <label class="exlibris-check">
+      <input type="checkbox" id="editBookSyncPaper">
+      <span>与家中实体书接力阅读（标记为「接力实体」）</span>
+    </label>
+
+    <div class="exlibris-upload-status is-error" id="editStatusBanner" hidden></div>
+
+    <div class="exlibris-actions has-split">
+      <button type="button" class="btn-ink-danger" id="deleteBookBtn">移出书架</button>
+      <div class="exlibris-actions-right">
+        <button type="button" class="btn-ink-ghost" id="cancelEditBtn">取消</button>
+        <button type="submit" class="btn-ink-primary" id="saveEditBtn">保存修润</button>
+      </div>
+    </div>
+  </form>
+</div>
+
+<div class="study-toast" id="studyToast" role="status" aria-live="polite"></div>
+{% endblock %}
+
+{% block extra_scripts %}
+<script id="study-initial-data" type="application/json">{{ (dashboard if dashboard is defined and dashboard else {}) | tojson }}</script>
+<script>window.STUDY_MAX_BOOK_MB = {{ max_book_mb | default(60) }};</script>
+<script src="{{ url_for('static', filename='js/study_shelf.js') }}?v=20261201"></script>
+{% endblock %}

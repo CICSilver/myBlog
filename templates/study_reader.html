@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link rel="icon" type="image/png" href="{{ url_for('static', filename='images/favicon-path-circle.png') }}">
+    <title>{{ book.title if book is defined and book and book.title else '展卷阅读' }} | {{ site_name | default("Silver's Blog") }}</title>
+    <meta name="csrf-token" content="{{ csrf_token() }}">
+    <script>
+      (function () {
+        const storageKey = 'silver-blog-theme';
+        const allowedThemes = ['light', 'dark'];
+        let storedTheme = null;
+
+        try {
+          storedTheme = window.localStorage.getItem(storageKey);
+        } catch (error) {
+          storedTheme = null;
+        }
+
+        const systemTheme = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches
+          ? 'dark'
+          : 'light';
+        const theme = allowedThemes.includes(storedTheme) ? storedTheme : systemTheme;
+
+        document.documentElement.dataset.theme = theme;
+        document.documentElement.style.colorScheme = theme;
+      })();
+    </script>
+    <link
+      rel="stylesheet"
+      href="https://fonts.loli.net/css2?family=Noto+Serif+SC:wght@400;600&display=swap"
+      media="print"
+      onload="this.media='all'"
+    >
+    <noscript>
+      <link rel="stylesheet" href="https://fonts.loli.net/css2?family=Noto+Serif+SC:wght@400;600&display=swap">
+    </noscript>
+    <link rel="stylesheet" type="text/css" href="{{ url_for('static', filename='css/style.css', v='20261124-v2') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/study.css') }}?v=20261201">
+  </head>
+  <body class="study-reader-page">
+    {% set boot_book = book if book is defined and book else {} %}
+    {% set boot_bookmarks = bookmarks if bookmarks is defined and bookmarks else [] %}
+
+    <div class="reader-view" id="studyReaderApp">
+      <!-- 1. 顶部极简书眉栏 -->
+      <header class="reader-topbar">
+        <div class="lamp-wash" id="readerLampWash" aria-hidden="true"></div>
+        <div class="reader-top-left">
+          <a class="reader-return-btn" id="readerReturnLink" href="/study">← 归架</a>
+        </div>
+
+        <div class="reader-book-crumb" id="readerCrumb">
+          <strong>《{{ boot_book.get('title', '展卷阅读') if boot_book is mapping else '展卷阅读' }}</strong>》
+        </div>
+
+        <div class="reader-top-right">
+          <button
+            class="reader-pull-lamp cover-theme-toggle"
+            id="readerLampToggle"
+            type="button"
+            aria-label="轻拉灯绳，切换昼夜灯影"
+            aria-pressed="false"
+            title="轻拉灯绳，切换昼夜灯影"
+          >
+            <span class="pull-light-cord" aria-hidden="true">
+              <span class="pull-light-mount" aria-hidden="true"></span>
+              <span class="pull-light-assembly" aria-hidden="true">
+                <span class="pull-light-chain" aria-hidden="true"></span>
+                <span class="pull-light-pull" aria-hidden="true"></span>
+              </span>
+            </span>
+          </button>
+
+          <!-- 固定于顶栏右上角的「朱砂丝带书签」（与台灯并排） -->
+          <button
+            class="sheet-bookmark-ribbon"
+            id="sheetBookmarkBtn"
+            type="button"
+            aria-label="在此处夹入朱砂书签"
+            title="在此处夹入一枚朱砂书签"
+          >
+            <span class="ribbon-clip-ear" aria-hidden="true"></span>
+            <span class="ribbon-cloth" aria-hidden="true">
+              <svg width="13" height="16" viewBox="0 0 16 20" fill="none" stroke="currentColor" stroke-width="1.5">
+                <path d="M3 2h10v16l-5-4-5 4V2z"/>
+              </svg>
+            </span>
+            <span class="ribbon-tooltip" id="ribbonTooltip">夹入一枚书签</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- 落签宣纸小笺弹窗（固定展开于顶栏右上角下方） -->
+      <div class="bookmark-popover" id="bookmarkPopover" hidden>
+        <div class="bookmark-popover-title">
+          <span>夹入朱砂书签</span>
+          <button type="button" class="bm-remove-btn" id="closeBookmarkPopoverBtn" aria-label="收起落签笺">收起 ✕</button>
+        </div>
+        <p class="bookmark-popover-quote" id="popoverQuotePreview"></p>
+        <textarea
+          class="bookmark-note-input"
+          id="bookmarkNoteInput"
+          rows="2"
+          maxlength="500"
+          placeholder="可选：记一句心得，或标注实体书页码（如：实体书 p.52）"
+        ></textarea>
+        <div class="bookmark-popover-foot">
+          <button type="button" class="btn-ink-ghost" id="cancelBookmarkBtn" style="padding:5px 10px;font-size:0.78rem">取消</button>
+          <button type="button" class="btn-ink-primary" id="saveBookmarkBtn" style="padding:5px 14px;font-size:0.78rem">落签保存</button>
+        </div>
+      </div>
+
+      <!-- 2. 书页左侧竖排「索引耳签」 -->
+      <div class="sheet-index-tabs" aria-label="册页索引耳签">
+        <button class="index-ear-tab" id="earTocBtn" type="button" title="拉开卷目目录">
+          卷目
+        </button>
+        <button class="index-ear-tab is-cinnabar" id="earBmBtn" type="button" title="拉开本书夹签">
+          夹签
+          <span class="ear-count-dot" id="earBmCount">{{ boot_bookmarks | length }}</span>
+        </button>
+      </div>
+
+      <!-- 3. 纸页主舞台 -->
+      <main class="reader-stage">
+        <div class="reader-sheet-wrap">
+          <article class="reader-sheet" id="readerSheet">
+            <!-- EPUB 排版本体 -->
+            <div class="epub-stage" id="epubContainer">
+              <div class="epub-paged-viewport" id="epubPagedViewport">
+                <div class="epub-paged-track" id="epubPagedTrack">
+                  <header class="epub-chapter-head">
+                    <p class="epub-chapter-kicker" id="epubChapterKicker">展卷</p>
+                    <h1 class="epub-chapter-title" id="epubChapterTitle">正在加载章节…</h1>
+                  </header>
+                  <div class="epub-content" id="epubContent">
+                    <div class="epub-loading-state">正在展开纸页…</div>
+                  </div>
+                  <nav class="chapter-scroll-footer" id="chapterScrollFooter" aria-label="章节翻卷">
+                    <button type="button" class="btn-ink-ghost" id="btnScrollPrevChap">← 上一章</button>
+                    <button type="button" class="btn-ink-ghost" id="btnScrollNextChap">下一章 →</button>
+                  </nav>
+                </div>
+              </div>
+
+              <div class="paged-nav-footer" id="pagedNavFooter" aria-label="展页翻阅控制">
+                <button type="button" class="btn-ink-ghost" id="btnPagedPrev">← 上一页</button>
+                <span class="paged-indicator" id="pagedIndicator">第 1 / 1 页 · 键盘 ← → 可翻页</span>
+                <button type="button" class="btn-ink-ghost" id="btnPagedNext">下一页 →</button>
+              </div>
+            </div>
+          </article>
+        </div>
+      </main>
+
+      <!-- 4. 右下角「活字排版匣」与「黄铜沙漏」 -->
+      <div class="reader-desk-tools">
+        <div class="typography-box" id="typographyBox" hidden>
+          <div class="typo-row">
+            <div class="typo-row-head"><span>阅读纸色</span><b id="paperNameLabel">宣纸暖白</b></div>
+            <div class="paper-swatches">
+              <button type="button" class="paper-swatch sw-xuan is-active" data-paper-pick="xuan">宣纸</button>
+              <button type="button" class="paper-swatch sw-parchment" data-paper-pick="parchment">羊皮</button>
+              <button type="button" class="paper-swatch sw-night" data-paper-pick="night">夜墨</button>
+            </div>
+          </div>
+
+          <div class="typo-row">
+            <div class="typo-row-head"><span>阅览方式</span><b id="flowNameLabel">长卷滚动</b></div>
+            <div class="typo-seg">
+              <button type="button" class="is-active" data-flow="scroll">长卷滚动</button>
+              <button type="button" data-flow="paged">展页翻阅</button>
+            </div>
+          </div>
+
+          <div class="typo-row">
+            <div class="typo-row-head"><span>字形</span></div>
+            <div class="typo-seg">
+              <button type="button" class="is-active" data-font="serif" style="font-family:var(--font-display)">书宋衬线</button>
+              <button type="button" data-font="sans" style="font-family:var(--font-body)">雅黑清简</button>
+            </div>
+          </div>
+
+          <div class="typo-row">
+            <div class="typo-row-head"><span>字号</span><b id="sizeValLabel">18px</b></div>
+            <input class="typo-slider" id="sizeSlider" type="range" min="15" max="24" step="1" value="18">
+          </div>
+
+          <div class="typo-row">
+            <div class="typo-row-head"><span>行距</span><b id="lineValLabel">1.92</b></div>
+            <input class="typo-slider" id="lineSlider" type="range" min="1.55" max="2.35" step="0.05" value="1.92">
+          </div>
+
+          <div class="typo-row">
+            <div class="typo-row-head"><span>栏宽</span><b id="widthValLabel">720px</b></div>
+            <input class="typo-slider" id="widthSlider" type="range" min="580" max="880" step="20" value="720">
+          </div>
+        </div>
+
+        <button
+          class="typeblock-trigger"
+          id="typeblockBtn"
+          type="button"
+          title="打开活字排版匣，调整纸色、字号与翻页模式"
+        >
+          <span class="typeblock-seal">字</span>
+          <span class="typeblock-label">纸墨排版</span>
+        </button>
+
+        <button
+          class="hourglass-pill"
+          id="hourglassPill"
+          type="button"
+          title="黄铜沙漏：超过 2 分钟无交互自动暂停；点击可手动暂歇或继续"
+        >
+          <svg class="hourglass-svg" viewBox="0 0 18 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 2h12M3 22h12"/>
+            <path d="M5 2v3.5c0 2.5 4 4.5 4 6.5s-4 4-4 6.5V22"/>
+            <path d="M13 2v3.5c0 2.5-4 4.5-4 6.5s4 4 4 6.5V22"/>
+            <line class="hourglass-sand-stream" x1="9" y1="12" x2="9" y2="20" stroke="var(--cinnabar)" stroke-width="1.4"/>
+          </svg>
+          <span><span id="hourglassState">细沙流转</span> · <span class="hourglass-time" id="sessionClock">00:00</span></span>
+        </button>
+      </div>
+
+      <!-- 5. 页底细丝进度尺 -->
+      <div class="reader-bottom-rail" aria-hidden="true">
+        <div class="reader-bottom-fill" id="readerBottomFill"></div>
+      </div>
+    </div>
+
+    <!-- 左侧滑出抽屉（卷目 / 夹签） -->
+    <div class="drawer-backdrop" id="drawerBackdrop"></div>
+    <aside class="reader-drawer" id="readerDrawer" aria-label="卷目与夹签" aria-hidden="true">
+      <div class="drawer-head">
+        <div class="drawer-tabs">
+          <button class="drawer-tab-btn is-active" id="drawerTabToc" type="button">卷目目录</button>
+          <button class="drawer-tab-btn" id="drawerTabBm" type="button">本书夹签</button>
+        </div>
+        <button type="button" class="bm-remove-btn" id="closeDrawerBtn" aria-label="关闭抽屉" style="font-size:0.9rem">✕</button>
+      </div>
+      <div class="drawer-body" id="drawerBody"></div>
+    </aside>
+
+    <div class="study-toast" id="studyToast" role="status" aria-live="polite"></div>
+
+    <script>
+      window.BLOG_CSRF_TOKEN = "{{ csrf_token() }}";
+    </script>
+    <script id="study-reader-boot" type="application/json">{{ {"book": boot_book, "bookmarks": boot_bookmarks} | tojson }}</script>
+    <script src="{{ url_for('static', filename='js/study_reader.js') }}?v=20261201"></script>
+  </body>
+</html>

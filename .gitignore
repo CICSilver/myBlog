@@ -19,6 +19,7 @@ instance/config.py
 instance/runtime.json
 instance/maintenance.lock
 instance/uploads/
+instance/books/
 db/
 output/
 app/data/poetry_user_data.json

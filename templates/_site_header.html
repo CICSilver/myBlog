@@ -12,6 +12,8 @@
   {% set nav_active = "fitness" %}
 {% elif req_path.startswith("/poetry") %}
   {% set nav_active = "poetry" %}
+{% elif req_path.startswith("/study") %}
+  {% set nav_active = "study" %}
 {% elif req_path.startswith("/manage") %}
   {% set nav_active = "manage" %}
 {% else %}
@@ -55,6 +57,8 @@
           <button type="button" role="menuitem" class="cover-nav-item{% if nav_active == 'fitness' %} is-current{% endif %}" onclick="navigateToFitness()">健身</button>
           <span class="cover-nav-dot" aria-hidden="true">·</span>
           <button type="button" role="menuitem" class="cover-nav-item{% if nav_active == 'poetry' %} is-current{% endif %}" onclick="navigateToPoetry()">诗斋</button>
+          <span class="cover-nav-dot" aria-hidden="true">·</span>
+          <button type="button" role="menuitem" class="cover-nav-item{% if nav_active == 'study' %} is-current{% endif %}" onclick="navigateToStudy()">书房</button>
           <span class="cover-nav-pipe" aria-hidden="true"></span>
           <button type="button" role="menuitem" class="cover-nav-sub{% if nav_active == 'manage' %} is-current{% endif %}" onclick="navigateToManage()">管理</button>
           <button type="button" role="menuitem" class="cover-nav-sub" onclick="logout()">退出</button>

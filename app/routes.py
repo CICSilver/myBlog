@@ -3,6 +3,7 @@ from flask import (
     abort,
     current_app,
     jsonify,
+    make_response,
     redirect,
     render_template,
     request,
@@ -46,6 +47,14 @@ from app.auth import (
 )
 from app.poetry import get_poetry_manager
 from app.health_archive import build_recomp_dashboard, load_health_checkups
+from app.study_epub import EpubError, read_epub_asset, render_epub_chapter
+from app.study_store import (
+    BookNotFoundError,
+    BookTooLargeError,
+    BookmarkNotFoundError,
+    DuplicateBookError,
+    default_study_store,
+)
 from app.excerpt import blog_sort_key, enrich_blog_entry, enrich_blog_list, format_blog_dates
 from app.diary_policy import diary_date, location_needs_retry, better_location
 from app.diary_metadata import fetch_diary_metadata
@@ -80,6 +89,7 @@ from zoneinfo import ZoneInfo
 
 main = Blueprint('main', __name__)
 dbHelper = DatabaseHelper()
+study_store = default_study_store
 SITE_NAME = "Silver's Blog"
 PERSONAL_INTRO = "人事匆匆，或许有些可以留在这里。"
 SUPPORTED_IMAGE_EXTENSIONS = {
@@ -852,6 +862,327 @@ def health():
     ))
     response.headers["Cache-Control"] = "private, no-store"
     return response
+
+
+# ========================= 私人「书房」 =========================
+def _study_books_dir():
+    return os.path.abspath(current_app.config["BLOG_BOOKS_DIR"])
+
+
+def _study_timezone():
+    return current_app.config.get("BLOG_TIMEZONE", "Asia/Shanghai")
+
+
+def _study_max_bytes():
+    return int(current_app.config.get("BLOG_BOOK_MAX_BYTES", 60 * 1024 * 1024))
+
+
+def _study_error(message, status_code=400):
+    return jsonify({"status": "error", "message": message}), status_code
+
+
+@main.route('/study', methods=['GET'])
+@login_required
+def study_hall():
+    tz = _study_timezone()
+    max_bytes = _study_max_bytes()
+    dashboard = study_store.get_dashboard(tz_name=tz)
+    response = make_response(
+        render_template(
+            'study.html',
+            dashboard=dashboard,
+            dash=dashboard,
+            max_book_mb=max(1, max_bytes // (1024 * 1024)),
+            **get_site_context(),
+        )
+    )
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
+
+
+@main.route('/study/read/<string:book_id>', methods=['GET'])
+@login_required
+def study_reader(book_id):
+    book = study_store.get_book(book_id, include_toc=True)
+    if book is None:
+        abort(404)
+    try:
+        bookmarks = study_store.list_bookmarks(book_id)
+    except BookNotFoundError:
+        abort(404)
+    response = make_response(
+        render_template(
+            'study_reader.html',
+            book=book,
+            bookmarks=bookmarks,
+            **get_site_context(),
+        )
+    )
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
+
+
+@main.route('/api/study/books', methods=['GET'])
+@login_required
+def api_study_books():
+    dashboard = study_store.get_dashboard(tz_name=_study_timezone())
+    response = jsonify({"status": "success", "dashboard": dashboard})
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
+
+
+@main.route('/api/study/books', methods=['POST'])
+@login_required
+def api_study_upload_book():
+    max_bytes = _study_max_bytes()
+    if request.content_length is not None and request.content_length > max_bytes + 1024 * 1024:
+        max_mb = max(1, max_bytes // (1024 * 1024))
+        return _study_error(f"EPUB 文件不能超过 {max_mb}MB。", 413)
+
+    validate_csrf_token()
+    uploaded_file = request.files.get("file")
+    if uploaded_file is None or not (uploaded_file.filename or "").strip():
+        return _study_error("请选择要上传的 EPUB 文件。", 400)
+
+    filename = uploaded_file.filename.strip()
+    if not filename.lower().endswith(".epub"):
+        return _study_error("仅支持上传 .epub 格式电子书。", 400)
+
+    file_bytes = uploaded_file.stream.read(max_bytes + 1)
+    if len(file_bytes) > max_bytes:
+        max_mb = max(1, max_bytes // (1024 * 1024))
+        return _study_error(f"EPUB 文件不能超过 {max_mb}MB。", 413)
+
+    raw_title = request.form.get("title")
+    title = raw_title.strip() if isinstance(raw_title, str) and raw_title.strip() else None
+    raw_author = request.form.get("author")
+    author = raw_author.strip() if isinstance(raw_author, str) and raw_author.strip() else None
+    raw_tone = request.form.get("tone")
+    tone = raw_tone.strip() if isinstance(raw_tone, str) and raw_tone.strip() else None
+    raw_sync = request.form.get("sync_paper", "")
+    sync_paper = str(raw_sync).strip().lower() in ("1", "true", "yes", "on")
+
+    tz = _study_timezone()
+    try:
+        book = study_store.create_book(
+            _study_books_dir(),
+            file_bytes,
+            filename,
+            title=title,
+            author=author,
+            tone=tone,
+            sync_paper=sync_paper,
+            max_bytes=max_bytes,
+            tz_name=tz,
+        )
+    except DuplicateBookError as exc:
+        return _study_error(str(exc), 409)
+    except BookTooLargeError as exc:
+        return _study_error(str(exc), 413)
+    except (EpubError, ValueError) as exc:
+        return _study_error(str(exc), 400)
+
+    dashboard = study_store.get_dashboard(tz_name=tz)
+    return jsonify({"status": "success", "book": book, "dashboard": dashboard}), 201
+
+
+@main.route('/api/study/books/<string:book_id>', methods=['PATCH'])
+@login_required
+def api_study_update_book(book_id):
+    validate_csrf_token()
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return _study_error("请求数据必须是 JSON 对象。", 400)
+
+    tz = _study_timezone()
+    try:
+        book = study_store.update_book(book_id, payload, tz_name=tz)
+    except BookNotFoundError as exc:
+        return _study_error(str(exc), 404)
+    except ValueError as exc:
+        return _study_error(str(exc), 400)
+
+    dashboard = study_store.get_dashboard(tz_name=tz)
+    return jsonify({"status": "success", "book": book, "dashboard": dashboard}), 200
+
+
+@main.route('/api/study/books/<string:book_id>', methods=['DELETE'])
+@login_required
+def api_study_delete_book(book_id):
+    validate_csrf_token()
+    try:
+        study_store.delete_book(_study_books_dir(), book_id)
+    except BookNotFoundError as exc:
+        return _study_error(str(exc), 404)
+
+    dashboard = study_store.get_dashboard(tz_name=_study_timezone())
+    return jsonify({"status": "success", "dashboard": dashboard}), 200
+
+
+@main.route('/study/books/<string:book_id>/cover', methods=['GET'])
+@login_required
+def study_book_cover(book_id):
+    book = study_store.get_book(book_id, include_toc=False)
+    if book is None or not book.get("cover_filename"):
+        abort(404)
+    books_dir = _study_books_dir()
+    cover_filename = book["cover_filename"]
+    if not os.path.isfile(os.path.join(books_dir, cover_filename)):
+        abort(404)
+    response = make_response(send_from_directory(books_dir, cover_filename))
+    response.headers["Cache-Control"] = "private, max-age=86400"
+    return response
+
+
+@main.route('/study/books/<string:book_id>/asset/<path:asset_path>', methods=['GET'])
+@login_required
+def study_book_asset(book_id, asset_path):
+    book = study_store.get_book(book_id, include_toc=False)
+    if book is None:
+        abort(404)
+    epub_path = os.path.join(_study_books_dir(), book["epub_filename"])
+    if not os.path.isfile(epub_path):
+        abort(404)
+    try:
+        payload, mimetype, is_svg = read_epub_asset(epub_path, asset_path)
+    except EpubError:
+        abort(404)
+
+    response = make_response(current_app.response_class(payload, mimetype=mimetype))
+    response.headers["Cache-Control"] = "private, max-age=86400"
+    if is_svg:
+        response.headers["Content-Security-Policy"] = "sandbox"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+    return response
+
+
+@main.route('/api/study/books/<string:book_id>/chapter/<int:spine_index>', methods=['GET'])
+@login_required
+def api_study_chapter(book_id, spine_index):
+    book = study_store.get_book(book_id, include_toc=True)
+    if book is None:
+        return _study_error("指定的电子书不存在。", 404)
+    epub_path = os.path.join(_study_books_dir(), book["epub_filename"])
+    if not os.path.isfile(epub_path):
+        return _study_error("电子书文件已丢失。", 404)
+
+    def asset_url_builder(rel_path):
+        return url_for("main.study_book_asset", book_id=book_id, asset_path=rel_path)
+
+    try:
+        chapter = render_epub_chapter(
+            epub_path,
+            spine_index,
+            asset_url_builder,
+            toc=book.get("toc"),
+        )
+    except EpubError as exc:
+        return _study_error(str(exc), 404)
+
+    response = jsonify({"status": "success", "chapter": chapter})
+    response.headers["Cache-Control"] = "private, no-store"
+    return response, 200
+
+
+@main.route('/api/study/books/<string:book_id>/progress', methods=['POST'])
+@login_required
+def api_study_save_progress(book_id):
+    validate_csrf_token()
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict) or "spine_index" not in payload:
+        return _study_error("缺少章节索引参数。", 400)
+
+    try:
+        book = study_store.save_progress(
+            book_id,
+            spine_index=payload.get("spine_index"),
+            block_index=payload.get("block_index", 0),
+            chapter_ratio=payload.get("chapter_ratio", 0.0),
+            chapter_title=payload.get("chapter_title", ""),
+            tz_name=_study_timezone(),
+        )
+    except BookNotFoundError as exc:
+        return _study_error(str(exc), 404)
+    except ValueError as exc:
+        return _study_error(str(exc), 400)
+
+    return jsonify({"status": "success", "book": book}), 200
+
+
+@main.route('/api/study/books/<string:book_id>/reading-time', methods=['POST'])
+@login_required
+def api_study_record_reading_time(book_id):
+    validate_csrf_token()
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict) or "delta_seconds" not in payload:
+        return _study_error("缺少阅读时长增量参数。", 400)
+
+    try:
+        result = study_store.record_reading_time(
+            book_id,
+            payload.get("delta_seconds"),
+            tz_name=_study_timezone(),
+        )
+    except BookNotFoundError as exc:
+        return _study_error(str(exc), 404)
+    except ValueError as exc:
+        return _study_error(str(exc), 400)
+
+    return jsonify({"status": "success", **result}), 200
+
+
+@main.route('/api/study/books/<string:book_id>/bookmarks', methods=['GET'])
+@login_required
+def api_study_list_bookmarks(book_id):
+    try:
+        bookmarks = study_store.list_bookmarks(book_id)
+    except BookNotFoundError as exc:
+        return _study_error(str(exc), 404)
+    response = jsonify({"status": "success", "bookmarks": bookmarks})
+    response.headers["Cache-Control"] = "private, no-store"
+    return response, 200
+
+
+@main.route('/api/study/books/<string:book_id>/bookmarks', methods=['POST'])
+@login_required
+def api_study_add_bookmark(book_id):
+    validate_csrf_token()
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return _study_error("请求数据必须是 JSON 对象。", 400)
+    if "spine_index" not in payload:
+        return _study_error("缺少章节索引参数。", 400)
+
+    try:
+        bookmark = study_store.add_bookmark(
+            book_id,
+            spine_index=payload.get("spine_index"),
+            block_index=payload.get("block_index", 0),
+            chapter_title=payload.get("chapter_title", ""),
+            quote=payload.get("quote", ""),
+            note=payload.get("note", ""),
+            tz_name=_study_timezone(),
+        )
+        bookmarks = study_store.list_bookmarks(book_id)
+    except BookNotFoundError as exc:
+        return _study_error(str(exc), 404)
+    except ValueError as exc:
+        return _study_error(str(exc), 400)
+
+    return jsonify({"status": "success", "bookmark": bookmark, "bookmarks": bookmarks}), 201
+
+
+@main.route('/api/study/books/<string:book_id>/bookmarks/<string:bookmark_id>', methods=['DELETE'])
+@login_required
+def api_study_delete_bookmark(book_id, bookmark_id):
+    validate_csrf_token()
+    try:
+        study_store.delete_bookmark(book_id, bookmark_id)
+        bookmarks = study_store.list_bookmarks(book_id)
+    except (BookNotFoundError, BookmarkNotFoundError) as exc:
+        return _study_error(str(exc), 404)
+
+    return jsonify({"status": "success", "bookmarks": bookmarks}), 200
 
 
 @main.route('/edit/cover', methods=['POST'])
