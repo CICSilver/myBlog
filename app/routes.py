@@ -1403,6 +1403,7 @@ def poetry_hall():
             "total_poems": dataset.get("total", len(dataset.get("poems", []))),
             "liked_poem_ids": user_prefs.get("liked_poem_ids", []),
             "liked_excerpts": user_prefs.get("liked_excerpts", []),
+            "liked_meters": user_prefs.get("liked_meters", []),
             "tag_weights": user_prefs.get("tag_weights", {}),
             "is_admin": is_admin,
         })
@@ -1410,6 +1411,7 @@ def poetry_hall():
         context.update({
             "poem_today": None,
             "total_poems": 0,
+            "liked_meters": [],
             "is_admin": is_admin,
         })
 
@@ -1749,6 +1751,102 @@ def post_poetry_interaction():
         return jsonify(result), 200
     except Exception as e:
         print(f"Error handling poetry interaction: {e}")
+        return jsonify({"status": "error", "message": "持久化存储繁忙，请稍后重试"}), 500
+
+
+@main.route('/api/poetry/meter/<poem_id>', methods=['GET'])
+def get_poetry_meter(poem_id):
+    """读取单首诗词的平仄格律与押韵数据及关联定格模板"""
+    manager = get_poetry_manager()
+    info = manager.get_poem_meter(poem_id)
+    if info is None:
+        return jsonify({"status": "error", "message": "未找到该诗词的格律数据"}), 404
+    return jsonify({
+        "status": "success",
+        "poem_id": info["poem_id"],
+        "meter": info["meter"],
+        "template": info["template"],
+    }), 200
+
+
+@main.route('/api/poetry/meter_templates', methods=['GET'])
+def get_poetry_meter_templates():
+    """读取全部词牌/近体定格摘要列表，或按 ?template_id= 查询单个定格详情"""
+    manager = get_poetry_manager()
+    template_id = str(request.args.get("template_id") or "").strip()
+    if template_id:
+        tpl = manager.get_meter_template(template_id)
+        if tpl is None:
+            return jsonify({"status": "error", "message": "未找到指定的词牌/诗律定格"}), 404
+        return jsonify({
+            "status": "success",
+            "template": tpl,
+        }), 200
+
+    templates = manager.list_meter_templates()
+    return jsonify({
+        "status": "success",
+        "total": len(templates),
+        "templates": templates,
+    }), 200
+
+
+@main.route('/api/poetry/meter_like', methods=['POST'])
+def post_poetry_meter_like():
+    """私藏/移出词牌诗律定格（双轨鉴权：访客仅本地暂存，管理员落盘）"""
+    _validate_poetry_csrf()
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"status": "error", "message": "请求体必须为合法 JSON 格式"}), 400
+
+    template_id = str(payload.get("template_id") or "").strip()
+    if not template_id:
+        return jsonify({"status": "error", "message": "必须提供词牌/诗律 ID (template_id)"}), 400
+
+    action = str(payload.get("action") or "").strip()
+    if action not in ("like", "unlike"):
+        return jsonify({"status": "error", "message": "操作类型 (action) 必须为 'like' 或 'unlike'"}), 400
+
+    manager = get_poetry_manager()
+    tpl = manager.get_meter_template(template_id)
+    if tpl is None:
+        return jsonify({"status": "error", "message": "未找到指定的词牌/诗律定格"}), 404
+
+    summary_dict = {
+        "template_id": str(tpl.get("id") or template_id).strip(),
+        "name": str(tpl.get("name") or template_id).strip(),
+        "category": str(tpl.get("category") or "").strip(),
+        "spec": str(tpl.get("spec") or "").strip(),
+        "rhyme_desc": str(tpl.get("rhyme_desc") or "").strip(),
+        "sample_poem_id": str(tpl.get("sample_poem_id") or "").strip(),
+        "sample_label": str(tpl.get("sample_label") or "").strip(),
+    }
+
+    is_admin = bool(current_admin_authenticated())
+    allow_anonymous_write = current_app.config.get("POETRY_ALLOW_ANONYMOUS_WRITE") is True
+    can_persist = is_admin or allow_anonymous_write
+
+    if not can_persist:
+        return jsonify({
+            "status": "guest_local",
+            "persisted": False,
+            "authenticated": False,
+            "template_id": template_id,
+            "liked": (action == "like"),
+            "template": summary_dict,
+            "message": "访客模式仅在本地浏览器暂存",
+        }), 200
+
+    try:
+        result = manager.record_meter_like(template_id=template_id, action=action)
+        result["persisted"] = True
+        result["authenticated"] = is_admin
+        result["template"] = summary_dict
+        return jsonify(result), 200
+    except ValueError as ve:
+        return jsonify({"status": "error", "message": str(ve)}), 404
+    except Exception as e:
+        print(f"Error handling poetry meter like: {e}")
         return jsonify({"status": "error", "message": "持久化存储繁忙，请稍后重试"}), 500
 
 

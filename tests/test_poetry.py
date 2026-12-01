@@ -2986,8 +2986,8 @@ class TestPoetryArtisanRedesign(unittest.TestCase):
 
         self.assertIn('class="poetry-flip-grid poetry-stage-card is-flipped" id="immersiveCardInner"', hall_html)
         self.assertNotIn("poetry-stage-controls", hall_html)
-        self.assertIn("poetry.css?v=20261201-artisan", hall_html)
-        self.assertIn("poetry.js?v=20261201-artisan", hall_html)
+        self.assertIn("poetry.css?v=20261201-meter", hall_html)
+        self.assertIn("poetry.js?v=20261201-meter", hall_html)
         self.assertIn('class="page-curl-trigger" id="btnFlipCard"', hall_html)
         self.assertNotIn('id="btnFlipCard" type="button" data-hall-flip-trigger', hall_html)
         self.assertIn('id="flipCardLabel">合回词眼</span>', hall_html)

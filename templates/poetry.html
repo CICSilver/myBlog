@@ -5,7 +5,7 @@
 
 {% block extra_head %}
 <meta name="csrf-token" content="{{ csrf_token() }}">
-<link rel="stylesheet" href="{{ url_for('static', filename='css/poetry.css') }}?v=20261201-artisan">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/poetry.css') }}?v=20261201-meter">
 {% endblock %}
 
 {% block site_header %}
@@ -52,10 +52,35 @@
     </div>
   </section>
 
-  <!-- 3. 核心 3D 翻牌主舞台：默认直展背面全篇宣纸花笺 -->
+  <!-- 3. 核心 3D 翻牌主舞台：支持单案居中 ↔ 左右双案对照 -->
   <section class="poetry-stage-shell" aria-label="沉浸诗词鉴赏区">
-    <div class="poetry-flip-stage">
-      <div class="poetry-flip-grid poetry-stage-card is-flipped" id="immersiveCardInner">
+    <div class="desk-split-stage" id="poetryDeskSplit">
+      <!-- 左侧独立「词谱对照笺」（默认隐藏，移至左案时滑出） -->
+      <aside class="meter-dock-panel" id="meterDockPanel" hidden aria-label="词谱对照笺">
+        <div class="dock-head">
+          <div class="dock-head-copy">
+            <p class="section-label">Cipai Meter · 左案词谱</p>
+            <h3 class="dock-cipai-title" id="dockTitle">词牌</h3>
+            <p class="dock-spec" id="dockSpec"></p>
+            <p class="dock-excerpt-note" id="dockExcerptNote" hidden></p>
+          </div>
+          <button class="dock-close-btn" id="btnDockClose" type="button" title="收起左案，回到原笺">收归原笺</button>
+        </div>
+
+        <div class="dock-lines" id="dockLines"></div>
+
+        <div class="meter-legend" id="dockLegend"></div>
+
+        <div class="dock-actions">
+          <button class="dock-btn" id="btnDockCollectMeter" type="button">
+            <span>✦</span><span id="dockCollectMeterText">收谱入册</span>
+          </button>
+          <button class="dock-btn" id="btnDockLoadSample" type="button" hidden>映照范词</button>
+        </div>
+      </aside>
+
+      <div class="poetry-flip-stage">
+        <div class="poetry-flip-grid poetry-stage-card is-flipped" id="immersiveCardInner">
 
         <!-- 卡片正面：词眼精读 -->
         <div class="poetry-flip-face is-front">
@@ -126,7 +151,20 @@
 
         <!-- 卡片背面：全篇精排与朱笔圈点（默认呈现） -->
         <div class="poetry-flip-face is-back">
-          <article class="poetry-stage-paper">
+          <article class="poetry-stage-paper" id="poetryBackPaper">
+            <!-- 右上角「格律竹签」控制组 -->
+            <div class="meter-ribbon-bar" id="meterRibbonBar">
+              <button class="meter-slip-btn" id="btnMeterToggle" type="button" title="展开或隐藏平仄与押韵记号">
+                <span>律</span><span id="btnMeterToggleLabel">显格律</span>
+              </button>
+              <button class="meter-slip-btn is-sub" id="btnMeterDock" type="button" hidden title="将词谱独立移至左案对照">
+                <span id="btnMeterDockLabel">移至左案</span>
+              </button>
+              <button class="meter-slip-btn is-sub" id="btnMeterCollect" type="button" hidden title="收藏此词牌平仄格律至私藏册页">
+                <span id="btnMeterCollectLabel">收谱</span>
+              </button>
+            </div>
+
             <header class="stage-back-head">
               <span class="back-cipai-kicker" id="stageBackKicker">
                 {%- if poem_today -%}
@@ -144,6 +182,9 @@
                 {%- endif -%}
               </span>
             </header>
+
+            <!-- 叠放格律轻图例条 -->
+            <div class="inline-legend-bar" id="inlineMeterLegend"></div>
 
             <!-- 全篇诗行展示区：自然舒展排印，支持单句点击朱笔圈点与局部拖选词句 -->
             <div class="stage-back-verses" id="stageBackVerses" role="region" aria-label="全诗正文，轻点诗句或拖选可入旁批">
@@ -196,6 +237,7 @@
 
       </div>
     </div>
+    </div>
   </section>
 
   <!-- 3.5 诗斋夜话（Evening Salon）宣纸茶案小窗 -->
@@ -246,6 +288,9 @@
       <button class="poetry-seg-btn notebook-ear" id="tabPoems" type="button" role="tab" aria-selected="false" aria-controls="notebookPoemsList">
         心赏全篇 (<span id="countPoems">{{ liked_poem_ids | length if liked_poem_ids else 0 }}</span>)
       </button>
+      <button class="poetry-seg-btn notebook-ear" id="tabMeters" type="button" role="tab" aria-selected="false" aria-controls="notebookMetersList">
+        私藏词谱 (<span id="countMeters">{{ liked_meters | length if liked_meters else 0 }}</span>)
+      </button>
     </div>
 
     <div class="poetry-notebook-panel" data-stitched-notebook>
@@ -286,8 +331,34 @@
         </p>
         <div class="notebook-list-body" id="poemsListBody"></div>
       </div>
+
+      <!-- 私藏词谱列表 -->
+      <div class="notebook-pane" id="notebookMetersList" role="tabpanel" aria-labelledby="tabMeters" hidden>
+        <p class="notebook-empty-tip" id="metersEmptyTip"{% if liked_meters %} hidden{% endif %}>
+          尚未收藏词谱。展开任意词作格律定格后点「收谱入册」即可沉淀于此。
+        </p>
+        <div class="notebook-list-body" id="metersListBody">
+          {% if liked_meters %}
+            {% for m in liked_meters %}
+              <article class="notebook-item meter-saved-row" data-template-id="{{ m.template_id }}">
+                <div class="meter-saved-info" role="button" tabindex="0" title="将此词谱移至左案对照">
+                  <span class="meter-saved-name">〔{{ m.name or m.template_id }}〕</span>
+                  <span class="meter-saved-meta">{{ m.spec }}{% if m.sample_label %} · 范词：{{ m.sample_label }}{% endif %}</span>
+                </div>
+                <div class="meter-saved-actions">
+                  <button class="poetry-text-btn btn-open-meter-dock" type="button" data-template-id="{{ m.template_id }}">移至左案对照 →</button>
+                  <button class="poetry-text-btn is-faint btn-remove-meter" type="button" data-template-id="{{ m.template_id }}">移出</button>
+                </div>
+              </article>
+            {% endfor %}
+          {% endif %}
+        </div>
+      </div>
     </div>
   </section>
+
+  <!-- 单字声律与古音极简浮卡 -->
+  <div class="char-tooltip" id="poetryCharTooltip" hidden aria-hidden="true"></div>
 
   <!-- 划词选中微型浮标（朱笔签） -->
   <div class="poetry-selection-popover excerpt-selection-popover" id="excerptPopover" hidden aria-hidden="true">
@@ -305,5 +376,5 @@
 {% endblock %}
 
 {% block extra_scripts %}
-<script src="{{ url_for('static', filename='js/poetry.js') }}?v=20261201-artisan"></script>
+<script src="{{ url_for('static', filename='js/poetry.js') }}?v=20261201-meter"></script>
 {% endblock %}

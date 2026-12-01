@@ -178,6 +178,139 @@
     return cleaned;
   }
 
+  function normalizeLikedMeters(rawMeters) {
+    if (!Array.isArray(rawMeters)) return [];
+    const seen = new Set();
+    const out = [];
+    rawMeters.forEach(item => {
+      if (!item || typeof item !== "object") return;
+      const tid = String(item.template_id || item.id || "").trim();
+      if (!tid || seen.has(tid)) return;
+      seen.add(tid);
+      out.push({
+        template_id: tid,
+        name: String(item.name || tid).trim(),
+        category: String(item.category || "").trim(),
+        spec: String(item.spec || "").trim(),
+        rhyme_desc: String(item.rhyme_desc || "").trim(),
+        sample_poem_id: String(item.sample_poem_id || "").trim(),
+        sample_label: String(item.sample_label || "").trim(),
+        saved_at: String(item.saved_at || "").trim()
+      });
+    });
+    return out;
+  }
+
+  const RING_VARIANTS = ["is-v1", "is-v3", "is-v2", "is-v4"];
+  const HALF_VARIANTS = ["is-half-a", "is-half-b"];
+
+  function toneSvg(t, size = 10) {
+    if (t === "P") {
+      return `<svg viewBox="0 0 12 12" width="${size}" height="${size}" aria-hidden="true"><circle cx="6" cy="6" r="4.1" fill="none" stroke="var(--meter-tone)" stroke-width="1.4"/></svg>`;
+    }
+    if (t === "Z") {
+      return `<svg viewBox="0 0 12 12" width="${size}" height="${size}" aria-hidden="true"><circle cx="6" cy="6" r="4.2" fill="var(--meter-tone)"/></svg>`;
+    }
+    if (t === "M") {
+      return `<svg viewBox="0 0 12 12" width="${size}" height="${size}" aria-hidden="true"><circle cx="6" cy="6" r="4.1" fill="none" stroke="var(--meter-mid)" stroke-width="1.3"/><path d="M6 1.9 A4.1 4.1 0 0 0 6 10.1 Z" fill="var(--meter-mid)"/></svg>`;
+    }
+    return "";
+  }
+
+  function brushRhymeRingHtml(rhymeColor, optional, seqIndex = 0) {
+    const isInk = rhymeColor === "ink" || rhymeColor === "B";
+    const variantCls = optional
+      ? `is-optional ${HALF_VARIANTS[seqIndex % HALF_VARIANTS.length]}`
+      : RING_VARIANTS[seqIndex % RING_VARIANTS.length];
+    const cls = `rhyme-brush-ring ${isInk ? "rhyme-b" : "rhyme-a"} ${variantCls}`;
+    return `<span class="${cls}" aria-hidden="true"></span>`;
+  }
+
+  function buildCharTipData(item, mode) {
+    const ch = item && item.c ? String(item.c) : "";
+    const parts = [];
+    if (mode === "full_meter") {
+      const toneName = item.t === "P" ? "必平" : item.t === "Z" ? "必仄" : item.t === "M" ? "可平可仄" : "";
+      if (toneName) {
+        parts.push(`谱律：${toneName}`);
+      }
+      if (item.r) {
+        const rbTag = item.rb ? (item.shift ? `换韵·${item.rb}` : item.rb) : (item.shift ? "换韵" : "");
+        const paren = rbTag ? `（${rbTag}）` : "";
+        parts.push(`${item.opt ? "可押可不押" : "必押韵"}${paren}`);
+      }
+      if (item.a) {
+        parts.push(`实读「${item.a}」`);
+      }
+    } else {
+      if (item.a) {
+        parts.push(`实读「${item.a}」`);
+      }
+      if (item.r) {
+        const rbTag = item.rb ? (item.shift ? `换韵·${item.rb}` : item.rb) : (item.shift ? "换韵" : "");
+        const paren = rbTag ? `（${rbTag}）` : "";
+        parts.push(`押韵${paren}`);
+      }
+    }
+    return {
+      ch,
+      desc: parts.join(" · ")
+    };
+  }
+
+  function computeLineInlineMarkedIndices(lineText, partialExcerpts) {
+    const marked = new Set();
+    if (!lineText || !Array.isArray(partialExcerpts) || partialExcerpts.length === 0) {
+      return marked;
+    }
+    partialExcerpts.forEach(excText => {
+      if (!excText || excText === lineText) return;
+      let startIdx = 0;
+      while (startIdx < lineText.length) {
+        const idx = lineText.indexOf(excText, startIdx);
+        if (idx === -1) break;
+        for (let k = idx; k < idx + excText.length; k++) {
+          marked.add(k);
+        }
+        startIdx = idx + excText.length;
+      }
+    });
+    return marked;
+  }
+
+  function buildDockLineRhymeNote(lineItems) {
+    if (!Array.isArray(lineItems) || lineItems.length === 0) {
+      return null;
+    }
+    const rhymes = lineItems.filter(item => item && item.r);
+    if (rhymes.length === 0) {
+      return null;
+    }
+    const last = rhymes[rhymes.length - 1];
+    const hasShift = rhymes.some(item => Boolean(item.shift)) || last.rc === "ink";
+    const isInk = last.rc === "ink" || last.r === "B";
+    const toneLabel = last.t === "P" ? "平韵" : last.t === "Z" ? "仄韵" : "韵";
+    let label = "";
+    let isOptional = false;
+
+    if (rhymes.length > 1 && rhymes[0].opt && !last.opt) {
+      label = "首句可押 · 末必押";
+    } else if (last.opt) {
+      isOptional = true;
+      label = hasShift ? "可押可不押 · 换韵" : "可押可不押";
+    } else if (hasShift) {
+      label = `必押 · 换${toneLabel}`;
+    } else {
+      label = `必押 · ${toneLabel}`;
+    }
+
+    return {
+      label,
+      isInk,
+      isOptional
+    };
+  }
+
   function mergeSeenState(serverCounts, serverRecent, localCounts, localRecent, serverDates, localDates) {
     const sCounts = normalizeSeenCounts(serverCounts);
     const lCounts = normalizeSeenCounts(localCounts);
@@ -218,6 +351,8 @@
       this.isAuthenticated = isAuthenticated;
       this.baseUrl = "/api/poetry";
       this._memoryPrefs = null;
+      this._meterCache = new Map();
+      this._templateCache = new Map();
     }
 
     async _fetch(url, options = {}) {
@@ -305,6 +440,7 @@
       return {
         liked_poem_ids: Array.isArray(base.liked_poem_ids) ? base.liked_poem_ids.slice() : [],
         liked_excerpts: Array.isArray(base.liked_excerpts) ? base.liked_excerpts.slice() : [],
+        liked_meters: normalizeLikedMeters(base.liked_meters),
         tag_weights: (base.tag_weights && typeof base.tag_weights === "object" && !Array.isArray(base.tag_weights))
           ? { ...base.tag_weights }
           : {},
@@ -318,6 +454,7 @@
       const normalized = {
         liked_poem_ids: Array.isArray(prefs && prefs.liked_poem_ids) ? prefs.liked_poem_ids.slice() : [],
         liked_excerpts: Array.isArray(prefs && prefs.liked_excerpts) ? prefs.liked_excerpts.slice() : [],
+        liked_meters: normalizeLikedMeters(prefs && prefs.liked_meters),
         tag_weights: (prefs && prefs.tag_weights && typeof prefs.tag_weights === "object" && !Array.isArray(prefs.tag_weights))
           ? { ...prefs.tag_weights }
           : {},
@@ -532,6 +669,102 @@
       } catch (e) {
         return null;
       }
+    }
+
+    async getPoemMeter(poemId) {
+      const pid = String(poemId || "").trim();
+      if (!pid) return null;
+      if (this._meterCache.has(pid)) {
+        return this._meterCache.get(pid);
+      }
+      try {
+        const res = await this._fetch(`${this.baseUrl}/meter/${encodeURIComponent(pid)}`);
+        if (!res.ok) return null;
+        const data = await res.json();
+        if (data && data.status === "success" && data.meter) {
+          const payload = {
+            poem_id: data.poem_id || pid,
+            meter: data.meter,
+            template: data.template || null
+          };
+          this._meterCache.set(pid, payload);
+          if (payload.template && payload.template.id) {
+            this._templateCache.set(payload.template.id, payload.template);
+          }
+          return payload;
+        }
+      } catch (e) {}
+      return null;
+    }
+
+    async getMeterTemplate(templateId) {
+      const tid = String(templateId || "").trim();
+      if (!tid) return null;
+      if (this._templateCache.has(tid)) {
+        return this._templateCache.get(tid);
+      }
+      try {
+        const res = await this._fetch(`${this.baseUrl}/meter_templates?template_id=${encodeURIComponent(tid)}`);
+        if (!res.ok) return null;
+        const data = await res.json();
+        if (data && data.status === "success" && data.template) {
+          this._templateCache.set(tid, data.template);
+          return data.template;
+        }
+      } catch (e) {}
+      return null;
+    }
+
+    async toggleMeterLike(templateSummary, willLike) {
+      const tid = String((templateSummary && (templateSummary.template_id || templateSummary.id)) || "").trim();
+      if (!tid) return this.getLocalPreferences();
+      const action = willLike ? "like" : "unlike";
+      let serverPersisted = false;
+      let serverData = null;
+
+      try {
+        const res = await this._fetch(`${this.baseUrl}/meter_like`, {
+          method: "POST",
+          body: JSON.stringify({ template_id: tid, action })
+        });
+        if (res.ok) {
+          serverData = await res.json();
+          serverPersisted = Boolean(serverData && serverData.persisted);
+        }
+      } catch (e) {
+        if (this.isAuthenticated) console.warn("Server meter like error:", e);
+      }
+
+      if (serverPersisted && serverData && Array.isArray(serverData.liked_meters)) {
+        return serverData;
+      }
+      if (this.isAuthenticated || serverPersisted) {
+        try {
+          const serverRes = await this._fetch(`${this.baseUrl}/preferences`);
+          if (serverRes.ok) return await serverRes.json();
+        } catch (e) {}
+      }
+
+      const local = this.getLocalPreferences();
+      const currentList = normalizeLikedMeters(local.liked_meters);
+      if (willLike) {
+        const meta = (serverData && serverData.template) || templateSummary || {};
+        const entry = {
+          template_id: tid,
+          name: String(meta.name || tid).trim(),
+          category: String(meta.category || "").trim(),
+          spec: String(meta.spec || "").trim(),
+          rhyme_desc: String(meta.rhyme_desc || "").trim(),
+          sample_poem_id: String(meta.sample_poem_id || "").trim(),
+          sample_label: String(meta.sample_label || "").trim(),
+          saved_at: new Date().toISOString()
+        };
+        local.liked_meters = [entry].concat(currentList.filter(item => item.template_id !== tid));
+      } else {
+        local.liked_meters = currentList.filter(item => item.template_id !== tid);
+      }
+      this.saveLocalPreferences(local);
+      return local;
     }
 
     async getSalonThread(poemId, jobId = "") {
@@ -1608,9 +1841,17 @@
       this.currentPoem = null;
       this.likedPoemIds = new Set();
       this.likedExcerpts = [];
+      this.likedMeters = [];
       this.tagWeights = {};
       this.seenCounts = {};
       this.recentSeenIds = [];
+
+      this.meterMode = "hidden"; // hidden | overlay | docked
+      this.dockOverlayEnabled = false;
+      this.currentPoemMeter = null;
+      this.dockedTemplate = null;
+      this.dockedFromSaved = false;
+      this._meterSeq = 0;
 
       this.filterState = {
         dim: null,
@@ -1619,6 +1860,29 @@
       };
 
       this.innerGrid = rootEl.querySelector("#immersiveCardInner");
+      this.deskSplit = rootEl.querySelector("#poetryDeskSplit");
+      this.backPaper = rootEl.querySelector("#poetryBackPaper");
+      this.dockPanel = rootEl.querySelector("#meterDockPanel");
+      this.dockTitle = rootEl.querySelector("#dockTitle");
+      this.dockSpec = rootEl.querySelector("#dockSpec");
+      this.dockExcerptNote = rootEl.querySelector("#dockExcerptNote");
+      this.dockLines = rootEl.querySelector("#dockLines");
+      this.dockLegend = rootEl.querySelector("#dockLegend");
+      this.btnDockClose = rootEl.querySelector("#btnDockClose");
+      this.btnDockCollect = rootEl.querySelector("#btnDockCollectMeter");
+      this.dockCollectText = rootEl.querySelector("#dockCollectMeterText");
+      this.btnDockLoadSample = rootEl.querySelector("#btnDockLoadSample");
+
+      this.meterRibbonBar = rootEl.querySelector("#meterRibbonBar");
+      this.btnMeterToggle = rootEl.querySelector("#btnMeterToggle");
+      this.btnMeterToggleLabel = rootEl.querySelector("#btnMeterToggleLabel");
+      this.btnMeterDock = rootEl.querySelector("#btnMeterDock");
+      this.btnMeterDockLabel = rootEl.querySelector("#btnMeterDockLabel");
+      this.btnMeterCollect = rootEl.querySelector("#btnMeterCollect");
+      this.btnMeterCollectLabel = rootEl.querySelector("#btnMeterCollectLabel");
+      this.inlineMeterLegend = rootEl.querySelector("#inlineMeterLegend");
+      this.charTooltip = rootEl.querySelector("#poetryCharTooltip") || (typeof document !== "undefined" ? document.getElementById("poetryCharTooltip") : null);
+
       this.btnSwitch = rootEl.querySelector("#btnSwitchPoem");
       this.btnFlip = rootEl.querySelector("#btnFlipCard");
       this.btnLike = rootEl.querySelector("#btnImmLike");
@@ -1648,14 +1912,19 @@
 
       this.tabExcerpts = rootEl.querySelector("#tabExcerpts");
       this.tabPoems = rootEl.querySelector("#tabPoems");
+      this.tabMeters = rootEl.querySelector("#tabMeters");
       this.countExcerptsEl = rootEl.querySelector("#countExcerpts");
       this.countPoemsEl = rootEl.querySelector("#countPoems");
+      this.countMetersEl = rootEl.querySelector("#countMeters");
       this.paneExcerpts = rootEl.querySelector("#notebookExcerptsList");
       this.panePoems = rootEl.querySelector("#notebookPoemsList");
+      this.paneMeters = rootEl.querySelector("#notebookMetersList");
       this.excerptsBody = rootEl.querySelector("#excerptsListBody");
       this.poemsBody = rootEl.querySelector("#poemsListBody");
+      this.metersBody = rootEl.querySelector("#metersListBody");
       this.excerptsEmptyTip = rootEl.querySelector("#excerptsEmptyTip");
       this.poemsEmptyTip = rootEl.querySelector("#poemsEmptyTip");
+      this.metersEmptyTip = rootEl.querySelector("#metersEmptyTip");
 
       this.popover = rootEl.querySelector("#excerptPopover");
       this.popoverBtn = rootEl.querySelector("#btnPopoverExcerptLike");
@@ -1691,6 +1960,7 @@
       const prefs = await this.api.getPreferences();
       this.likedPoemIds = new Set(prefs.liked_poem_ids || []);
       this.likedExcerpts = prefs.liked_excerpts || [];
+      this.likedMeters = normalizeLikedMeters(prefs.liked_meters);
       this.tagWeights = prefs.tag_weights || {};
       this.seenCounts = normalizeSeenCounts(prefs.seen_counts);
       this.recentSeenIds = normalizeRecentSeenIds(prefs.recent_seen_ids);
@@ -1720,6 +1990,7 @@
       }
 
       this.bindEvents();
+      this.renderDockLegend();
       this.renderCurrentPoem();
       if (this.dwellTracker && this.currentPoem) {
         this.dwellTracker.trackPoem(this.currentPoem.id);
@@ -1782,7 +2053,7 @@
         this.innerGrid.addEventListener("click", (e) => {
           if (Date.now() - this._selectionCooldown < 350) return;
           const interactive = e.target.closest(
-            "button, a, [data-prevent-flip], .poem-reading-line, .back-poem-line, .verse-line, .excerpt-selection-popover, .popover-cinnabar-btn, .verse-line-item, [role='button']"
+            "button, a, [data-prevent-flip], .poem-reading-line, .back-poem-line, .verse-line, .excerpt-selection-popover, .popover-cinnabar-btn, .verse-line-item, .meter-ribbon-bar, .meter-slip-btn, .char-tooltip, [role='button']"
           );
           if (interactive) return;
           const sel = window.getSelection();
@@ -1806,7 +2077,7 @@
         });
       });
 
-      // 背面诗行点击事件委托（兼容首屏 SSR 节点与切诗后动态节点，不重复绑定）
+      // 背面诗行点击与格律悬停委托（兼容首屏 SSR 节点与切诗后动态节点）
       if (this.backVerses) {
         this.backVerses.addEventListener("click", (e) => {
           const pLine = e.target.closest(".verse-line-item, .poem-reading-line");
@@ -1817,6 +2088,84 @@
           if (sel && sel.toString().trim().length > 0) return;
           const lineText = pLine.getAttribute("data-line-text") || pLine.textContent.trim();
           this.toggleLineExcerptLike(lineText);
+        });
+
+        this.backVerses.addEventListener("mouseover", (e) => {
+          const cell = e.target.closest(".char-cell");
+          if (cell && this.backVerses.contains(cell)) {
+            this.showCharTooltip(cell);
+          }
+          const pLine = e.target.closest(".verse-line-item, .poem-reading-line");
+          if (pLine && this.backVerses.contains(pLine)) {
+            const idx = pLine.getAttribute("data-line-index");
+            if (idx !== null) this.highlightDockPair(idx, true);
+          }
+        });
+
+        this.backVerses.addEventListener("mouseout", (e) => {
+          const cell = e.target.closest(".char-cell");
+          if (cell && (!e.relatedTarget || !cell.contains(e.relatedTarget))) {
+            this.hideCharTooltip();
+          }
+          const pLine = e.target.closest(".verse-line-item, .poem-reading-line");
+          if (pLine && (!e.relatedTarget || !pLine.contains(e.relatedTarget))) {
+            const idx = pLine.getAttribute("data-line-index");
+            if (idx !== null) this.highlightDockPair(idx, false);
+          }
+        });
+      }
+
+      if (this.dockLines) {
+        this.dockLines.addEventListener("mouseover", (e) => {
+          const dLine = e.target.closest(".dock-line");
+          if (dLine && this.dockLines.contains(dLine)) {
+            const idx = dLine.getAttribute("data-line-index");
+            if (idx !== null) this.highlightDockPair(idx, true);
+          }
+        });
+        this.dockLines.addEventListener("mouseout", (e) => {
+          const dLine = e.target.closest(".dock-line");
+          if (dLine && (!e.relatedTarget || !dLine.contains(e.relatedTarget))) {
+            const idx = dLine.getAttribute("data-line-index");
+            if (idx !== null) this.highlightDockPair(idx, false);
+          }
+        });
+      }
+
+      if (this.btnMeterToggle) {
+        this.btnMeterToggle.addEventListener("click", (e) => {
+          e.stopPropagation();
+          this.handleMeterToggleClick();
+        });
+      }
+      if (this.btnMeterDock) {
+        this.btnMeterDock.addEventListener("click", (e) => {
+          e.stopPropagation();
+          this.handleMeterDockClick();
+        });
+      }
+      if (this.btnMeterCollect) {
+        this.btnMeterCollect.addEventListener("click", (e) => {
+          e.stopPropagation();
+          this.toggleCollectCurrentMeter();
+        });
+      }
+      if (this.btnDockClose) {
+        this.btnDockClose.addEventListener("click", (e) => {
+          e.stopPropagation();
+          this.closeDockPanel();
+        });
+      }
+      if (this.btnDockCollect) {
+        this.btnDockCollect.addEventListener("click", (e) => {
+          e.stopPropagation();
+          this.toggleCollectDockMeter();
+        });
+      }
+      if (this.btnDockLoadSample) {
+        this.btnDockLoadSample.addEventListener("click", (e) => {
+          e.stopPropagation();
+          this.loadDockSamplePoem();
         });
       }
 
@@ -1861,6 +2210,7 @@
         if (this.popover && !this.popover.hidden) {
           this.evaluateVerseSelection(false);
         }
+        this.hideCharTooltip();
       }, { passive: true });
       document.addEventListener("mouseup", handleSelectionEnd);
       document.addEventListener("touchend", handleSelectionEnd);
@@ -1886,28 +2236,14 @@
         }
       });
 
-      if (this.tabExcerpts && this.tabPoems) {
-        this.tabExcerpts.addEventListener("click", () => {
-          this.tabExcerpts.classList.add("is-active");
-          this.tabExcerpts.setAttribute("aria-selected", "true");
-          this.tabPoems.classList.remove("is-active");
-          this.tabPoems.setAttribute("aria-selected", "false");
-          this.paneExcerpts.hidden = false;
-          this.paneExcerpts.classList.add("is-active");
-          this.panePoems.hidden = true;
-          this.panePoems.classList.remove("is-active");
-        });
-
-        this.tabPoems.addEventListener("click", () => {
-          this.tabPoems.classList.add("is-active");
-          this.tabPoems.setAttribute("aria-selected", "true");
-          this.tabExcerpts.classList.remove("is-active");
-          this.tabExcerpts.setAttribute("aria-selected", "false");
-          this.panePoems.hidden = false;
-          this.panePoems.classList.add("is-active");
-          this.paneExcerpts.hidden = true;
-          this.paneExcerpts.classList.remove("is-active");
-        });
+      if (this.tabExcerpts) {
+        this.tabExcerpts.addEventListener("click", () => this.switchNotebookTab("excerpts"));
+      }
+      if (this.tabPoems) {
+        this.tabPoems.addEventListener("click", () => this.switchNotebookTab("poems"));
+      }
+      if (this.tabMeters) {
+        this.tabMeters.addEventListener("click", () => this.switchNotebookTab("meters"));
       }
 
       window.addEventListener("keydown", e => {
@@ -2016,6 +2352,7 @@
         this.api.recordInteraction(this.currentPoem.id, "flip");
       }
       this.hidePopover();
+      this.hideCharTooltip();
     }
 
     switchNext() {
@@ -2075,7 +2412,14 @@
       if (this.backAuthor) {
         this.backAuthor.textContent = this.backKicker ? (poem.author || "") : `${poem.dynasty} · ${poem.author}`;
       }
+
+      this.hideCharTooltip();
+      this.currentPoemMeter = (this.api && this.api._meterCache && typeof this.api._meterCache.get === "function")
+        ? (this.api._meterCache.get(poem.id) || null)
+        : null;
       this.renderBackVerses();
+      this.syncMeterUI();
+      this.loadAndSyncPoemMeter(poem);
 
       const isLiked = this.likedPoemIds.has(poem.id);
       this.updateLikeButtonsUI(poem.id, isLiked, false);
@@ -2123,9 +2467,24 @@
         .map(item => item.text || "")
         .filter(Boolean);
 
+      const meterObj = this.currentPoemMeter && this.currentPoemMeter.meter ? this.currentPoemMeter.meter : null;
+      const showOverlay = Boolean(
+        meterObj &&
+        Array.isArray(meterObj.lines) &&
+        meterObj.lines.length === lines.length &&
+        (this.meterMode === "overlay" || (this.meterMode === "docked" && this.dockOverlayEnabled))
+      );
+      const stanzaBreaks = new Set(
+        meterObj && Array.isArray(meterObj.stanza_breaks) ? meterObj.stanza_breaks : []
+      );
+      let rhymeSeq = 0;
+
       lines.forEach((line, index) => {
         const pLine = document.createElement("div");
         pLine.className = "poem-reading-line verse-line verse-line-item";
+        if (stanzaBreaks.has(index)) {
+          pLine.classList.add("is-stanza-start");
+        }
         pLine.setAttribute("data-line-index", String(index));
         pLine.setAttribute("data-line-text", line);
 
@@ -2135,9 +2494,453 @@
           pLine.classList.add("is-marked", "is-excerpt-liked", "is-liked");
         }
 
-        const renderedLineHtml = renderLineWithMarks(line, partialExcerpts);
+        let renderedLineHtml = "";
+        if (showOverlay) {
+          const meterLine = meterObj.lines[index] || [];
+          const inlineMarkedSet = computeLineInlineMarkedIndices(line, partialExcerpts);
+          let charOffset = 0;
+          meterLine.forEach(item => {
+            if (!item) return;
+            if (item.p) {
+              const pLen = String(item.p).length;
+              charOffset += pLen;
+              renderedLineHtml += `<span class="char-punc">${escapeHtml(item.p)}</span>`;
+              return;
+            }
+            const ch = String(item.c || "");
+            const isInlineMarked = inlineMarkedSet.has(charOffset);
+            charOffset += ch.length;
+
+            const badgeHtml = item.t
+              ? `<span class="tone-badge" aria-hidden="true">${toneSvg(item.t, 9.5)}</span>`
+              : "";
+            const ringHtml = item.r
+              ? brushRhymeRingHtml(item.rc || "red", Boolean(item.opt), rhymeSeq++)
+              : "";
+            const shiftHtml = item.shift
+              ? `<span class="rhyme-shift-chip" aria-hidden="true"></span>`
+              : "";
+            const tip = buildCharTipData(item, meterObj.mode);
+            renderedLineHtml += `<span class="char-cell${item.r ? " has-rhyme" : ""}${isInlineMarked ? " is-inline-marked" : ""}" data-tip-ch="${escapeHtml(tip.ch)}" data-tip-desc="${escapeHtml(tip.desc)}">${badgeHtml}<span class="char-glyph">${escapeHtml(ch)}${ringHtml}${shiftHtml}</span></span>`;
+          });
+        } else {
+          renderedLineHtml = renderLineWithMarks(line, partialExcerpts);
+        }
+
         pLine.innerHTML = `<span class="verse-line-dot" aria-hidden="true"></span><span class="verse-line-text">${renderedLineHtml}</span>`;
         this.backVerses.appendChild(pLine);
+      });
+    }
+
+    async loadAndSyncPoemMeter(poem) {
+      if (!poem || !this.api || typeof this.api.getPoemMeter !== "function") return;
+      const seq = ++this._meterSeq;
+      const data = await this.api.getPoemMeter(poem.id);
+      if (seq !== this._meterSeq || !this.currentPoem || this.currentPoem.id !== poem.id) {
+        return;
+      }
+      this.currentPoemMeter = data || null;
+
+      if (this.meterMode === "docked") {
+        if (!this.dockedFromSaved) {
+          if (data && data.template) {
+            this.dockedTemplate = data.template;
+          } else {
+            // 当前诗无定格模板（古体/元曲）时，自动平滑回退到透纸叠放
+            this.meterMode = "overlay";
+            this.dockOverlayEnabled = false;
+            this.dockedTemplate = null;
+          }
+        }
+      }
+
+      this.renderBackVerses();
+      this.syncMeterUI();
+    }
+
+    isTemplateLiked(templateId) {
+      const tid = String(templateId || "").trim();
+      if (!tid) return false;
+      return this.likedMeters.some(item => item.template_id === tid);
+    }
+
+    setMeterMode(mode) {
+      this.meterMode = mode;
+      this.hideCharTooltip();
+      if (mode !== "docked") {
+        this.dockOverlayEnabled = false;
+        if (mode === "hidden") {
+          this.dockedFromSaved = false;
+        }
+      }
+      this.renderBackVerses();
+      this.syncMeterUI();
+    }
+
+    async handleMeterToggleClick() {
+      if (!this.currentPoem) return;
+      if (!this.currentPoemMeter && this.api && typeof this.api.getPoemMeter === "function") {
+        await this.loadAndSyncPoemMeter(this.currentPoem);
+      }
+      if (this.meterMode === "hidden") {
+        this.setMeterMode("overlay");
+      } else if (this.meterMode === "overlay") {
+        this.setMeterMode("hidden");
+      } else {
+        this.dockOverlayEnabled = !this.dockOverlayEnabled;
+        this.renderBackVerses();
+        this.syncMeterUI();
+      }
+    }
+
+    async handleMeterDockClick() {
+      if (!this.currentPoem) return;
+      if (!this.currentPoemMeter && this.api && typeof this.api.getPoemMeter === "function") {
+        await this.loadAndSyncPoemMeter(this.currentPoem);
+      }
+      if (this.meterMode === "docked") {
+        this.dockedFromSaved = false;
+        this.setMeterMode("overlay");
+        return;
+      }
+      const tpl = this.currentPoemMeter && this.currentPoemMeter.template ? this.currentPoemMeter.template : null;
+      if (!tpl) {
+        showToast("当前篇目为古体或散曲，暂无固定词谱定格");
+        return;
+      }
+      this.dockedTemplate = tpl;
+      this.dockedFromSaved = false;
+      this.dockOverlayEnabled = false;
+      this.setMeterMode("docked");
+    }
+
+    closeDockPanel() {
+      this.dockedFromSaved = false;
+      const hasMeter = Boolean(this.currentPoemMeter && this.currentPoemMeter.meter);
+      this.setMeterMode(hasMeter ? "overlay" : "hidden");
+    }
+
+    syncMeterUI() {
+      const meterObj = this.currentPoemMeter && this.currentPoemMeter.meter ? this.currentPoemMeter.meter : null;
+      const curTpl = this.currentPoemMeter && this.currentPoemMeter.template ? this.currentPoemMeter.template : null;
+      const hasTemplate = Boolean(curTpl && meterObj && meterObj.mode === "full_meter");
+      const isOverlayActive = Boolean(
+        meterObj && (this.meterMode === "overlay" || (this.meterMode === "docked" && this.dockOverlayEnabled))
+      );
+      const isDocked = Boolean(this.meterMode === "docked" && this.dockedTemplate);
+
+      if (this.backPaper) {
+        this.backPaper.classList.toggle("is-meter-overlay", isOverlayActive);
+      }
+      if (this.deskSplit) {
+        this.deskSplit.classList.toggle("is-docked-left", isDocked);
+      }
+      if (this.root) {
+        this.root.classList.toggle("has-docked-meter", isDocked);
+      }
+      if (this.dockPanel) {
+        this.dockPanel.hidden = !isDocked;
+      }
+
+      if (this.btnMeterToggle) {
+        this.btnMeterToggle.classList.toggle("is-active", isOverlayActive);
+      }
+      if (this.btnMeterToggleLabel) {
+        if (isDocked) {
+          this.btnMeterToggleLabel.textContent = this.dockOverlayEnabled ? "隐右笺叠谱" : "同显叠谱";
+        } else {
+          this.btnMeterToggleLabel.textContent = isOverlayActive ? "隐去格律" : "显格律";
+        }
+      }
+
+      if (this.btnMeterDock) {
+        this.btnMeterDock.hidden = !(hasTemplate && (this.meterMode === "overlay" || isDocked));
+        this.btnMeterDock.classList.toggle("is-active", isDocked);
+      }
+      if (this.btnMeterDockLabel) {
+        this.btnMeterDockLabel.textContent = isDocked ? "已移左案" : "移至左案";
+      }
+
+      if (this.btnMeterCollect) {
+        this.btnMeterCollect.hidden = !(hasTemplate && (this.meterMode === "overlay" || isDocked));
+        const curCollected = curTpl ? this.isTemplateLiked(curTpl.id) : false;
+        this.btnMeterCollect.classList.toggle("is-active", curCollected);
+        if (this.btnMeterCollectLabel) {
+          this.btnMeterCollectLabel.textContent = curCollected ? "已收谱" : "收谱";
+        }
+      }
+
+      this.renderInlineLegend(meterObj, isOverlayActive);
+      if (isDocked) {
+        this.renderDockPanel();
+      }
+    }
+
+    renderInlineLegend(meterObj, isOverlayActive) {
+      if (!this.inlineMeterLegend) return;
+      if (!isOverlayActive || !meterObj) {
+        this.inlineMeterLegend.innerHTML = "";
+        return;
+      }
+      const ringReq = `<span class="legend-brush-icon" aria-hidden="true"></span>`;
+      const ringOpt = `<span class="legend-brush-icon is-optional" aria-hidden="true"></span>`;
+      const ringShift = `<span class="legend-brush-icon is-shift" aria-hidden="true"></span>`;
+
+      if (meterObj.mode === "full_meter") {
+        const sysTag = meterObj.rhyme_system ? `<span class="inline-legend-sep">|</span><span>${escapeHtml(meterObj.rhyme_system)}</span>` : "";
+        const excerptTag = meterObj.excerpt_note ? `<span class="inline-legend-sep">|</span><span style="color:var(--cinnabar)">${escapeHtml(meterObj.excerpt_note)}</span>` : "";
+        this.inlineMeterLegend.innerHTML = `
+          <span class="legend-item">${toneSvg("P", 10)} 平</span>
+          <span class="legend-item">${toneSvg("Z", 10)} 仄</span>
+          <span class="legend-item">${toneSvg("M", 10)} 可平可仄</span>
+          <span class="inline-legend-sep">|</span>
+          <span class="legend-item">${ringReq} 必押</span>
+          <span class="legend-item">${ringOpt} 可押可不押</span>
+          <span class="legend-item">${ringShift} 换韵</span>
+          ${sysTag}
+          ${excerptTag}
+        `;
+      } else {
+        const desc = meterObj.rhyme_desc || meterObj.rhyme_system || "古音实读与押韵标注";
+        this.inlineMeterLegend.innerHTML = `
+          <span class="legend-item">${ringReq} 押韵</span>
+          <span class="inline-legend-sep">|</span>
+          <span>${escapeHtml(desc)}</span>
+        `;
+      }
+    }
+
+    renderDockLegend() {
+      if (!this.dockLegend) return;
+      const ringReq = `<span class="legend-brush-icon" aria-hidden="true"></span>`;
+      const ringOpt = `<span class="legend-brush-icon is-optional" aria-hidden="true"></span>`;
+      const ringShift = `<span class="legend-brush-icon is-shift" aria-hidden="true"></span>`;
+      this.dockLegend.innerHTML = `
+        <span class="legend-item">${toneSvg("P", 10)} 必平</span>
+        <span class="legend-item">${toneSvg("Z", 10)} 必仄</span>
+        <span class="legend-item">${toneSvg("M", 10)} 可平可仄</span>
+        <span class="legend-item">${ringReq} 必押韵</span>
+        <span class="legend-item">${ringOpt} 可押可不押</span>
+        <span class="legend-item">${ringShift} 换韵</span>
+      `;
+    }
+
+    canLinkDockLines() {
+      const tpl = this.dockedTemplate;
+      const meterObj = this.currentPoemMeter && this.currentPoemMeter.meter ? this.currentPoemMeter.meter : null;
+      if (!tpl || !meterObj || meterObj.template_id !== tpl.id || meterObj.excerpt_note) {
+        return false;
+      }
+      const tplLineCount = Array.isArray(tpl.stanzas)
+        ? tpl.stanzas.reduce((sum, st) => sum + (Array.isArray(st) ? st.length : 0), 0)
+        : 0;
+      const poemLineCount = Array.isArray(meterObj.lines) ? meterObj.lines.length : 0;
+      return tplLineCount > 0 && tplLineCount === poemLineCount;
+    }
+
+    highlightDockPair(lineIdx, on) {
+      const idxStr = String(lineIdx);
+      const shouldLink = Boolean(on && this.meterMode === "docked" && this.canLinkDockLines());
+      if (this.backVerses && typeof this.backVerses.querySelectorAll === "function") {
+        this.backVerses.querySelectorAll(`[data-line-index="${idxStr}"]`).forEach(el => {
+          el.classList.toggle("is-linked", shouldLink);
+        });
+      }
+      if (this.dockLines && typeof this.dockLines.querySelectorAll === "function") {
+        this.dockLines.querySelectorAll(`[data-line-index="${idxStr}"]`).forEach(el => {
+          el.classList.toggle("is-linked", shouldLink);
+        });
+      }
+    }
+
+    renderDockPanel() {
+      const tpl = this.dockedTemplate;
+      if (!tpl || !this.dockPanel) return;
+
+      if (this.dockTitle) {
+        this.dockTitle.textContent = tpl.name || tpl.id || "词谱";
+      }
+      if (this.dockSpec) {
+        const src = tpl.source ? `（${tpl.source}）` : "";
+        this.dockSpec.textContent = `${tpl.spec || ""}${src}`;
+      }
+      if (this.dockExcerptNote) {
+        const meterObj = this.currentPoemMeter && this.currentPoemMeter.meter ? this.currentPoemMeter.meter : null;
+        const note = (meterObj && meterObj.template_id === tpl.id && meterObj.excerpt_note) ? meterObj.excerpt_note : "";
+        this.dockExcerptNote.textContent = note;
+        this.dockExcerptNote.hidden = !note;
+      }
+
+      if (this.dockLines) {
+        this.dockLines.innerHTML = "";
+        const stanzas = Array.isArray(tpl.stanzas) ? tpl.stanzas : [];
+        let flatIdx = 0;
+        let rhymeSeq = 0;
+        stanzas.forEach((stanza, sIdx) => {
+          if (sIdx > 0) {
+            const divider = document.createElement("div");
+            divider.className = "dock-stanza-divider";
+            divider.textContent = stanzas.length === 2 ? "下片" : `第${sIdx + 1}片`;
+            this.dockLines.appendChild(divider);
+          }
+          (Array.isArray(stanza) ? stanza : []).forEach(lineItems => {
+            const lineDiv = document.createElement("div");
+            lineDiv.className = "dock-line";
+            lineDiv.setAttribute("data-line-index", String(flatIdx++));
+
+            let symsHtml = "";
+            (Array.isArray(lineItems) ? lineItems : []).forEach(item => {
+              if (!item) return;
+              if (item.p) {
+                symsHtml += `<span class="dock-punc">${escapeHtml(item.p)}</span>`;
+              } else {
+                const ring = item.r ? brushRhymeRingHtml(item.rc || "red", Boolean(item.opt), rhymeSeq++) : "";
+                symsHtml += `<span class="dock-sym-cell${item.r ? " has-rhyme" : ""}">${toneSvg(item.t, 10)}${ring}</span>`;
+              }
+            });
+
+            const noteInfo = buildDockLineRhymeNote(lineItems);
+            const badgeCls = noteInfo
+              ? `dock-rhyme-note ${noteInfo.isInk ? "is-rhyme-b" : "is-rhyme-a"}${noteInfo.isOptional ? " is-optional" : ""}`
+              : "";
+            const noteHtml = noteInfo ? `<span class="${badgeCls}">${escapeHtml(noteInfo.label)}</span>` : "";
+
+            lineDiv.innerHTML = `<div class="dock-line-top"><div class="dock-symbols">${symsHtml}</div>${noteHtml}</div>`;
+            this.dockLines.appendChild(lineDiv);
+          });
+        });
+      }
+
+      const collected = this.isTemplateLiked(tpl.id);
+      if (this.btnDockCollect) {
+        this.btnDockCollect.classList.toggle("is-collected", collected);
+      }
+      if (this.dockCollectText) {
+        this.dockCollectText.textContent = collected ? "已收入私藏词谱" : "收谱入册";
+      }
+
+      if (this.btnDockLoadSample) {
+        const curTid = this.currentPoemMeter && this.currentPoemMeter.meter ? this.currentPoemMeter.meter.template_id : "";
+        const samplePid = tpl.sample_poem_id || "";
+        const showSample = Boolean(
+          samplePid &&
+          this.currentPoem &&
+          this.currentPoem.id !== samplePid &&
+          curTid !== tpl.id
+        );
+        this.btnDockLoadSample.hidden = !showSample;
+      }
+    }
+
+    async toggleCollectMeterTemplate(tpl) {
+      if (!tpl || !(tpl.template_id || tpl.id)) return;
+      const tid = tpl.template_id || tpl.id;
+      const willLike = !this.isTemplateLiked(tid);
+      const updated = await this.api.toggleMeterLike(tpl, willLike);
+      if (updated && Array.isArray(updated.liked_meters)) {
+        this.likedMeters = normalizeLikedMeters(updated.liked_meters);
+      } else {
+        const local = this.api.getLocalPreferences();
+        this.likedMeters = normalizeLikedMeters(local.liked_meters);
+      }
+      showToast(willLike ? `已收藏《${tpl.name || tid}》词谱入册` : `已从册页移出《${tpl.name || tid}》词谱`);
+      this.syncMeterUI();
+      this.updateOverviewAndKpis();
+      this.renderNotebook();
+    }
+
+    async toggleCollectCurrentMeter() {
+      if (!this.currentPoemMeter && this.currentPoem && this.api && typeof this.api.getPoemMeter === "function") {
+        await this.loadAndSyncPoemMeter(this.currentPoem);
+      }
+      const tpl = this.currentPoemMeter && this.currentPoemMeter.template ? this.currentPoemMeter.template : null;
+      if (!tpl) return;
+      await this.toggleCollectMeterTemplate(tpl);
+    }
+
+    async toggleCollectDockMeter() {
+      const tpl = this.dockedTemplate || (this.currentPoemMeter && this.currentPoemMeter.template) || null;
+      if (!tpl) return;
+      await this.toggleCollectMeterTemplate(tpl);
+    }
+
+    loadDockSamplePoem() {
+      const tpl = this.dockedTemplate;
+      if (!tpl || !tpl.sample_poem_id || !this.dataset || !Array.isArray(this.dataset.poems)) return;
+      const samplePoem = this.dataset.poems.find(p => p.id === tpl.sample_poem_id);
+      if (!samplePoem) return;
+      this.dockedFromSaved = false;
+      this.currentPoem = samplePoem;
+      if (!this.isFlipped) {
+        this.toggleFlip();
+      }
+      this.renderCurrentPoem();
+      if (this.dwellTracker) {
+        this.dwellTracker.trackPoem(samplePoem.id);
+      }
+      showToast(`已呈上范词《${samplePoem.title}》对照`);
+    }
+
+    async openSavedMeterOnLeft(templateId) {
+      const tid = String(templateId || "").trim();
+      if (!tid || !this.api || typeof this.api.getMeterTemplate !== "function") return;
+      const tpl = await this.api.getMeterTemplate(tid);
+      if (!tpl) {
+        showToast("暂未能读取该词谱定格");
+        return;
+      }
+      this.dockedTemplate = tpl;
+      this.dockedFromSaved = true;
+      this.dockOverlayEnabled = false;
+      if (!this.isFlipped) {
+        this.toggleFlip();
+      }
+      this.setMeterMode("docked");
+      const target = this.deskSplit || this.root;
+      if (target && typeof target.scrollIntoView === "function") {
+        target.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+      showToast(`已将《${tpl.name || tid}》词谱移至左案对照`);
+    }
+
+    showCharTooltip(cell) {
+      if (!this.charTooltip || !cell) return;
+      const ch = cell.getAttribute("data-tip-ch") || "";
+      const desc = cell.getAttribute("data-tip-desc") || "";
+      if (!ch || !desc) return;
+      const rect = typeof cell.getBoundingClientRect === "function" ? cell.getBoundingClientRect() : null;
+      if (!rect) return;
+      this.charTooltip.innerHTML = `<b>「${escapeHtml(ch)}」</b>${escapeHtml(desc)}`;
+      const left = Math.min((window.innerWidth || 1280) - 90, Math.max(90, rect.left + rect.width / 2));
+      const top = Math.max(40, rect.top);
+      this.charTooltip.style.left = `${left}px`;
+      this.charTooltip.style.top = `${top}px`;
+      this.charTooltip.hidden = false;
+      this.charTooltip.setAttribute("aria-hidden", "false");
+    }
+
+    hideCharTooltip() {
+      if (!this.charTooltip) return;
+      this.charTooltip.hidden = true;
+      this.charTooltip.setAttribute("aria-hidden", "true");
+    }
+
+    switchNotebookTab(tabName) {
+      const mapping = [
+        { key: "excerpts", tab: this.tabExcerpts, pane: this.paneExcerpts },
+        { key: "poems", tab: this.tabPoems, pane: this.panePoems },
+        { key: "meters", tab: this.tabMeters, pane: this.paneMeters }
+      ];
+      mapping.forEach(entry => {
+        const active = entry.key === tabName;
+        if (entry.tab) {
+          entry.tab.classList.toggle("is-active", active);
+          entry.tab.setAttribute("aria-selected", active ? "true" : "false");
+        }
+        if (entry.pane) {
+          entry.pane.hidden = !active;
+          entry.pane.classList.toggle("is-active", active);
+        }
       });
     }
 
@@ -2311,6 +3114,7 @@
       if (this.kpiLikedExcerptsEl) this.kpiLikedExcerptsEl.textContent = String(this.likedExcerpts.length);
       if (this.countExcerptsEl) this.countExcerptsEl.textContent = String(this.likedExcerpts.length);
       if (this.countPoemsEl) this.countPoemsEl.textContent = String(this.likedPoemIds.size);
+      if (this.countMetersEl) this.countMetersEl.textContent = String(this.likedMeters.length);
 
       if (this.tasteNoteEl) {
         this.tasteNoteEl.textContent = generateTasteDescription(this.tagWeights, !this.api.isAuthenticated);
@@ -2426,6 +3230,58 @@
           });
         }
       }
+
+      if (this.metersBody) {
+        this.metersBody.innerHTML = "";
+        if (this.likedMeters.length === 0) {
+          if (this.metersEmptyTip) this.metersEmptyTip.hidden = false;
+        } else {
+          if (this.metersEmptyTip) this.metersEmptyTip.hidden = true;
+          this.likedMeters.forEach(item => {
+            const art = document.createElement("article");
+            art.className = "notebook-item meter-saved-row";
+            art.setAttribute("data-template-id", item.template_id);
+            const sampleSuffix = item.sample_label ? ` · 范词：${item.sample_label}` : "";
+            art.innerHTML = `
+              <div class="meter-saved-info" role="button" tabindex="0" title="将此词谱移至左案对照">
+                <span class="meter-saved-name">〔${escapeHtml(item.name || item.template_id)}〕</span>
+                <span class="meter-saved-meta">${escapeHtml(item.spec)}${escapeHtml(sampleSuffix)}</span>
+              </div>
+              <div class="meter-saved-actions">
+                <button class="poetry-text-btn btn-open-meter-dock" type="button">移至左案对照 →</button>
+                <button class="poetry-text-btn is-faint btn-remove-meter" type="button">移出</button>
+              </div>
+            `;
+
+            const infoEl = art.querySelector(".meter-saved-info");
+            if (infoEl) {
+              infoEl.addEventListener("click", () => this.openSavedMeterOnLeft(item.template_id));
+              infoEl.addEventListener("keydown", (e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  this.openSavedMeterOnLeft(item.template_id);
+                }
+              });
+            }
+            const openBtn = art.querySelector(".btn-open-meter-dock");
+            if (openBtn) {
+              openBtn.addEventListener("click", (e) => {
+                e.stopPropagation();
+                this.openSavedMeterOnLeft(item.template_id);
+              });
+            }
+            const removeBtn = art.querySelector(".btn-remove-meter");
+            if (removeBtn) {
+              removeBtn.addEventListener("click", async (e) => {
+                e.stopPropagation();
+                await this.toggleCollectMeterTemplate(item);
+              });
+            }
+
+            this.metersBody.appendChild(art);
+          });
+        }
+      }
     }
   }
 
@@ -2464,6 +3320,7 @@
       normalizeSeenCounts,
       normalizeRecentSeenIds,
       normalizeSeenDates,
+      normalizeLikedMeters,
       mergeSeenState
     };
   }

@@ -52,6 +52,7 @@ logger = logging.getLogger(__name__)
 # 基础路径常量
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_DATASET_PATH = os.path.join(APP_DIR, "data", "poems.json")
+DEFAULT_METERS_PATH = os.path.join(APP_DIR, "data", "poetry_meters.json")
 DEFAULT_USER_DATA_PATH = os.path.join(APP_DIR, "data", "poetry_user_data.json")
 DEFAULT_LOCK_PATH = os.path.join(APP_DIR, "data", ".poetry_user_data.lock")
 
@@ -84,6 +85,7 @@ POETRY_PUNCTUATION_PATTERN = re.compile(
 )
 
 _poems_cache: Dict[str, Any] = {}
+_meters_cache: Dict[str, Any] = {}
 _cache_lock = threading.Lock()
 _poetry_manager_instance = None
 
@@ -194,6 +196,33 @@ def _normalize_seen_state(data: Dict[str, Any]) -> Tuple[Dict[str, int], List[st
     return seen_counts, recent_seen_ids
 
 
+def _normalize_liked_meters(raw: Any) -> List[Dict[str, Any]]:
+    """安全归一化已私藏词谱列表，去重并裁剪异常项"""
+    if not isinstance(raw, list):
+        return []
+
+    normalized: List[Dict[str, Any]] = []
+    seen_ids = set()
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        tid = str(item.get("template_id") or item.get("id") or "").strip()
+        if not tid or tid in seen_ids:
+            continue
+        seen_ids.add(tid)
+        normalized.append({
+            "template_id": tid,
+            "name": str(item.get("name") or tid).strip(),
+            "category": str(item.get("category") or "").strip(),
+            "spec": str(item.get("spec") or "").strip(),
+            "rhyme_desc": str(item.get("rhyme_desc") or "").strip(),
+            "sample_poem_id": str(item.get("sample_poem_id") or "").strip(),
+            "sample_label": str(item.get("sample_label") or "").strip(),
+            "saved_at": str(item.get("saved_at") or "").strip(),
+        })
+    return normalized
+
+
 def get_empty_user_data() -> Dict[str, Any]:
     """生成合法的空用户偏好数据结构"""
     return {
@@ -201,6 +230,7 @@ def get_empty_user_data() -> Dict[str, Any]:
         "updated_at": datetime.now(timezone.utc).isoformat(),
         "liked_poem_ids": [],
         "liked_excerpts": [],
+        "liked_meters": [],
         "tag_weights": {},
         "interaction_history": [],
         "seen_counts": {},
@@ -286,6 +316,43 @@ def load_poems_dataset(dataset_path: Optional[str] = None) -> Dict[str, Any]:
         return {"total": 0, "version": "1.0", "poems": [], "tags": {}}
 
 
+def load_poetry_meters(meters_path: Optional[str] = None) -> Dict[str, Any]:
+    """加载诗词格律与词牌定格数据集（带内存缓存与 mtime 自动失效机制）"""
+    global _meters_cache
+    path = meters_path or DEFAULT_METERS_PATH
+    mtime = os.path.getmtime(path) if os.path.exists(path) else 0
+
+    with _cache_lock:
+        cached = _meters_cache.get(path)
+        if cached and cached.get("mtime") == mtime:
+            return cached["data"]
+
+    empty_fallback = {"version": "1.0", "sources": {}, "cipai_templates": {}, "poems": {}}
+    if not os.path.exists(path):
+        logger.warning(f"Poetry meters dataset not found at {path}")
+        return empty_fallback
+
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+            if not isinstance(data, dict):
+                data = dict(empty_fallback)
+            else:
+                data.setdefault("version", "1.0")
+                data.setdefault("sources", {})
+                if not isinstance(data.get("cipai_templates"), dict):
+                    data["cipai_templates"] = {}
+                if not isinstance(data.get("poems"), dict):
+                    data["poems"] = {}
+
+            with _cache_lock:
+                _meters_cache[path] = {"mtime": mtime, "data": data}
+            return data
+    except Exception as e:
+        logger.error(f"Failed to load poetry meters dataset from {path}: {e}")
+        return empty_fallback
+
+
 def load_user_data(user_data_path: Optional[str] = None) -> Dict[str, Any]:
     """
     加载服务端持久化偏好数据。
@@ -305,6 +372,7 @@ def load_user_data(user_data_path: Optional[str] = None) -> Dict[str, Any]:
                 data.setdefault("version", 1)
                 data.setdefault("liked_poem_ids", [])
                 data.setdefault("liked_excerpts", [])
+                data["liked_meters"] = _normalize_liked_meters(data.get("liked_meters"))
                 data.setdefault("tag_weights", {})
                 data.setdefault("interaction_history", [])
                 _normalize_seen_state(data)
@@ -609,15 +677,69 @@ class PoetryManager:
         self,
         poems_path: Optional[str] = None,
         user_data_path: Optional[str] = None,
-        lock_path: Optional[str] = None
+        lock_path: Optional[str] = None,
+        meters_path: Optional[str] = None
     ):
         self.poems_path = str(poems_path) if poems_path else DEFAULT_DATASET_PATH
         self.user_data_path = str(user_data_path) if user_data_path else DEFAULT_USER_DATA_PATH
         self.lock_path = str(lock_path) if lock_path else (self.user_data_path + ".lock")
+        self.meters_path = str(meters_path) if meters_path else DEFAULT_METERS_PATH
 
     def get_dataset(self) -> Dict[str, Any]:
         """获取完整诗词数据集字典"""
         return load_poems_dataset(self.poems_path)
+
+    def get_meters_data(self) -> Dict[str, Any]:
+        """获取完整格律与词牌定格总表"""
+        return load_poetry_meters(self.meters_path)
+
+    def get_meter_template(self, template_id: str) -> Optional[Dict[str, Any]]:
+        """获取指定词牌或近体诗律定格（含 stanzas）"""
+        tid = str(template_id or "").strip()
+        if not tid:
+            return None
+        meters = self.get_meters_data()
+        templates = meters.get("cipai_templates", {})
+        tpl = templates.get(tid)
+        return dict(tpl) if isinstance(tpl, dict) else None
+
+    def list_meter_templates(self) -> List[Dict[str, Any]]:
+        """返回全部词牌/诗律定格摘要列表（不含大体积 stanzas）"""
+        meters = self.get_meters_data()
+        templates = meters.get("cipai_templates", {})
+        result: List[Dict[str, Any]] = []
+        for tid, tpl in templates.items():
+            if not isinstance(tpl, dict):
+                continue
+            result.append({
+                "id": tpl.get("id", tid),
+                "name": tpl.get("name", tid),
+                "category": tpl.get("category", ""),
+                "source": tpl.get("source", ""),
+                "spec": tpl.get("spec", ""),
+                "rhyme_desc": tpl.get("rhyme_desc", ""),
+                "sample_poem_id": tpl.get("sample_poem_id", ""),
+                "sample_label": tpl.get("sample_label", ""),
+            })
+        return result
+
+    def get_poem_meter(self, poem_id: str) -> Optional[Dict[str, Any]]:
+        """获取指定诗词的格律数据及关联定格模板"""
+        pid = str(poem_id or "").strip()
+        if not pid:
+            return None
+        meters = self.get_meters_data()
+        poems_map = meters.get("poems", {})
+        meter_entry = poems_map.get(pid)
+        if not isinstance(meter_entry, dict):
+            return None
+        tid = str(meter_entry.get("template_id") or "").strip()
+        template = self.get_meter_template(tid) if tid else None
+        return {
+            "poem_id": pid,
+            "meter": meter_entry,
+            "template": template,
+        }
 
     def get_all_poems(self) -> List[Dict[str, Any]]:
         """获取全部精选正向诗词列表（严格排除 negative_anchors 负向校准样本）"""
@@ -752,12 +874,53 @@ class PoetryManager:
                 "version": data.get("version", 1),
                 "liked_poem_ids": list(data.get("liked_poem_ids", [])),
                 "liked_excerpts": list(data.get("liked_excerpts", [])),
+                "liked_meters": _normalize_liked_meters(data.get("liked_meters")),
                 "tag_weights": dict(data.get("tag_weights", {})),
                 "history_count": len(data.get("interaction_history", [])),
                 "seen_counts": dict(data.get("seen_counts", {})),
                 "recent_seen_ids": list(data.get("recent_seen_ids", [])),
                 "seen_dates": dict(data.get("seen_dates", {})),
                 "daily_selection": dict(raw_daily) if isinstance(raw_daily, dict) else None
+            }
+
+    def record_meter_like(self, template_id: str, action: str) -> Dict[str, Any]:
+        """私藏或移除词牌/诗律定格"""
+        tid = str(template_id or "").strip()
+        tpl = self.get_meter_template(tid)
+        if tpl is None:
+            raise ValueError(f"未找到指定的词牌/诗律模板: {template_id}")
+
+        act = str(action or "").strip()
+        if act not in ("like", "unlike"):
+            raise ValueError(f"非法操作类型: {action}")
+
+        with safe_poetry_lock(self.lock_path):
+            data = load_user_data(self.user_data_path)
+            liked_meters = _normalize_liked_meters(data.get("liked_meters"))
+
+            if act == "like":
+                entry = {
+                    "template_id": tid,
+                    "name": str(tpl.get("name") or tid).strip(),
+                    "category": str(tpl.get("category") or "").strip(),
+                    "spec": str(tpl.get("spec") or "").strip(),
+                    "rhyme_desc": str(tpl.get("rhyme_desc") or "").strip(),
+                    "sample_poem_id": str(tpl.get("sample_poem_id") or "").strip(),
+                    "sample_label": str(tpl.get("sample_label") or "").strip(),
+                    "saved_at": datetime.now(timezone.utc).isoformat(),
+                }
+                liked_meters = [entry] + [m for m in liked_meters if m.get("template_id") != tid]
+            else:
+                liked_meters = [m for m in liked_meters if m.get("template_id") != tid]
+
+            data["liked_meters"] = liked_meters
+            save_user_data(data, user_data_path=self.user_data_path, lock_path=self.lock_path)
+            return {
+                "status": "success",
+                "template_id": tid,
+                "liked": act == "like",
+                "liked_meters": liked_meters,
+                "message": f"已收藏《{tpl.get('name') or tid}》词谱入册" if act == "like" else f"已从册页移出《{tpl.get('name') or tid}》词谱",
             }
 
     def record_poem_like(
@@ -1093,7 +1256,8 @@ class PoetryManager:
 def get_poetry_manager(
     poems_path: Optional[str] = None,
     user_data_path: Optional[str] = None,
-    lock_path: Optional[str] = None
+    lock_path: Optional[str] = None,
+    meters_path: Optional[str] = None
 ) -> PoetryManager:
     """获取 PoetryManager 单例或定制实例"""
     global _poetry_manager_instance
@@ -1103,18 +1267,25 @@ def get_poetry_manager(
         if has_app_context() and current_app:
             cfg_user_path = current_app.config.get("POETRY_USER_DATA_PATH")
             cfg_poems_path = current_app.config.get("POETRY_DATASET_PATH")
-            if cfg_user_path or cfg_poems_path:
+            cfg_meters_path = current_app.config.get("POETRY_METERS_PATH")
+            if cfg_user_path or cfg_poems_path or cfg_meters_path:
                 return PoetryManager(
                     poems_path=poems_path or cfg_poems_path,
                     user_data_path=user_data_path or cfg_user_path,
-                    lock_path=lock_path
+                    lock_path=lock_path,
+                    meters_path=meters_path or cfg_meters_path
                 )
     except Exception:
         pass
 
-    if _poetry_manager_instance is None or poems_path is not None or user_data_path is not None:
-        mgr = PoetryManager(poems_path=poems_path, user_data_path=user_data_path, lock_path=lock_path)
-        if poems_path is None and user_data_path is None:
+    if _poetry_manager_instance is None or poems_path is not None or user_data_path is not None or meters_path is not None:
+        mgr = PoetryManager(
+            poems_path=poems_path,
+            user_data_path=user_data_path,
+            lock_path=lock_path,
+            meters_path=meters_path
+        )
+        if poems_path is None and user_data_path is None and meters_path is None:
             _poetry_manager_instance = mgr
         return mgr
     return _poetry_manager_instance

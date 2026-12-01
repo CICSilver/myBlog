@@ -13,8 +13,15 @@
 
 .poetry-shell,
 .poetry-selection-popover {
-  --cinnabar-soft: rgba(166, 64, 44, 0.10);
-  --cinnabar-line: rgba(166, 64, 44, 0.56);
+  --cinnabar: #b23a29;
+  --cinnabar-deep: #8b2e1e;
+  --cinnabar-soft: rgba(178, 58, 41, 0.10);
+  --cinnabar-line: rgba(178, 58, 41, 0.58);
+  --cinnabar-faint: rgba(178, 58, 41, 0.22);
+  --indigo-rhyme: #332b26;
+  --indigo-rhyme-soft: rgba(51, 43, 38, 0.09);
+  --meter-tone: rgba(95, 82, 74, 0.82);
+  --meter-mid: rgba(148, 132, 121, 0.78);
   --ruled-line: rgba(123, 83, 59, 0.11);
   --paper-frame-inner: rgba(166, 64, 44, 0.18);
   --curl-back: #efe2cc;
@@ -23,6 +30,12 @@
   --spine-bg: linear-gradient(90deg, rgba(112, 72, 42, 0.14), rgba(112, 72, 42, 0.05) 68%, transparent);
   --stitch-color: rgba(130, 82, 48, 0.45);
   --stage-shadow: 0 12px 34px rgba(35, 27, 22, 0.07);
+  --brush-ring-v1: url("/static/images/poetry/ring_v1.png");
+  --brush-ring-v2: url("/static/images/poetry/ring_v2.png");
+  --brush-ring-v3: url("/static/images/poetry/ring_v3.png");
+  --brush-ring-v4: url("/static/images/poetry/ring_v4.png");
+  --brush-half-v2: url("/static/images/poetry/half_v2.png");
+  --brush-half-v3: url("/static/images/poetry/half_v3.png");
 }
 
 html[data-theme="dark"] .poetry-sidebar-card,
@@ -37,8 +50,14 @@ html[data-theme="dark"] .poetry-selection-popover {
 
 html[data-theme="dark"] .poetry-shell,
 html[data-theme="dark"] .poetry-selection-popover {
-  --cinnabar-soft: rgba(223, 127, 105, 0.13);
-  --cinnabar-line: rgba(223, 127, 105, 0.62);
+  --cinnabar: #dc6754;
+  --cinnabar-soft: rgba(220, 103, 84, 0.14);
+  --cinnabar-line: rgba(220, 103, 84, 0.64);
+  --cinnabar-faint: rgba(220, 103, 84, 0.24);
+  --indigo-rhyme: #c2b4a6;
+  --indigo-rhyme-soft: rgba(194, 180, 166, 0.13);
+  --meter-tone: rgba(216, 196, 178, 0.78);
+  --meter-mid: rgba(154, 134, 118, 0.76);
   --ruled-line: rgba(239, 228, 216, 0.08);
   --paper-frame-inner: rgba(223, 127, 105, 0.20);
   --curl-back: #342822;
@@ -524,6 +543,11 @@ html[data-theme="dark"] .poetry-selection-popover {
   width: min(100%, 960px);
   margin: 0 auto;
   padding: 0 0 72px;
+  transition: width 0.34s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.poetry-shell.has-docked-meter {
+  width: min(100%, 1140px);
 }
 
 .poetry-overview {
@@ -932,6 +956,21 @@ html[data-theme="dark"] .poetry-selection-popover {
   flex-direction: column;
   gap: 14px;
   user-select: text;
+  transition: gap 0.28s ease;
+}
+
+.poetry-stage-paper.is-meter-overlay .stage-back-verses {
+  width: min(100%, 660px);
+  gap: 34px;
+}
+
+.verse-line-item.is-stanza-start {
+  margin-top: 10px;
+}
+
+.verse-line-item.is-linked {
+  background: var(--accent-soft);
+  border-radius: 3px;
 }
 
 /* 器物 3：真正的「朱笔圈点」（零矩形底框，素笺落朱点+轻勾下杠） */
@@ -1588,7 +1627,650 @@ html[data-theme="dark"] .verse-line.is-excerpt-liked .verse-line-text {
   transform: none;
 }
 
-/* 8. 响应式布局 */
+/* 8. 格律竹签、左案对照笺、朱墨手绘飞白圈与私藏词谱 */
+.desk-split-stage {
+  display: grid;
+  grid-template-columns: minmax(0, 960px);
+  justify-content: center;
+  gap: 22px;
+  align-items: start;
+  transition: all 0.36s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.desk-split-stage.is-docked-left {
+  grid-template-columns: minmax(300px, 380px) minmax(0, 1fr);
+  justify-content: stretch;
+}
+
+.desk-split-stage > .poetry-flip-stage {
+  min-width: 0;
+}
+
+.poetry-stage-paper.is-meter-overlay .verse-line-dot {
+  top: calc(50% + 13px);
+}
+
+.meter-dock-panel {
+  position: relative;
+  background:
+    radial-gradient(ellipse at 18% 10%, rgba(158, 85, 45, 0.06), transparent 55%),
+    var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: 3px;
+  padding: 24px 22px 22px;
+  box-shadow: var(--stage-shadow);
+  display: grid;
+  gap: 16px;
+  animation: dock-slide-in 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.meter-dock-panel::before {
+  content: "";
+  position: absolute;
+  inset: 8px;
+  border: 1px solid var(--line);
+  pointer-events: none;
+}
+
+@keyframes dock-slide-in {
+  from { opacity: 0; transform: translateX(-18px); }
+  to   { opacity: 1; transform: translateX(0); }
+}
+
+.dock-head {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.dock-head-copy {
+  min-width: 0;
+}
+
+.dock-cipai-title {
+  margin: 4px 0 3px;
+  font-family: var(--font-display);
+  font-size: 1.3rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: var(--ink);
+}
+
+.dock-spec {
+  margin: 0;
+  font-size: 0.77rem;
+  color: var(--ink-soft);
+  line-height: 1.55;
+}
+
+.dock-excerpt-note {
+  margin: 6px 0 0;
+  font-size: 0.73rem;
+  color: var(--cinnabar);
+  line-height: 1.45;
+}
+
+.dock-close-btn {
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--ink-faint);
+  font-size: 0.74rem;
+  padding: 3px 9px;
+  border-radius: 3px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-family: inherit;
+}
+
+.dock-close-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent-strong);
+}
+
+.dock-lines {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  gap: 10px;
+}
+
+.dock-line {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 3px;
+  border-left: 2px solid transparent;
+  transition: background 0.18s ease, border-color 0.18s ease;
+}
+
+.dock-line.is-linked {
+  background: var(--accent-soft);
+  border-left-color: var(--accent);
+}
+
+.dock-line-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dock-symbols {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.dock-sym-cell {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 28px;
+}
+
+.dock-sym-cell.has-rhyme {
+  width: 30px;
+  height: 34px;
+  margin: 0 3px;
+}
+
+.dock-punc {
+  color: var(--ink-faint);
+  font-family: var(--font-display);
+  font-size: 0.84rem;
+  margin: 0 3px 0 1px;
+}
+
+.dock-rhyme-note {
+  font-size: 0.7rem;
+  letter-spacing: 0.06em;
+  padding: 1px 6px;
+  border-radius: 2px;
+  white-space: nowrap;
+}
+
+.dock-rhyme-note.is-rhyme-a {
+  color: var(--cinnabar);
+  background: var(--cinnabar-soft);
+}
+
+.dock-rhyme-note.is-rhyme-b {
+  color: var(--indigo-rhyme);
+  background: var(--indigo-rhyme-soft);
+}
+
+.dock-rhyme-note.is-optional {
+  border: 1px dashed var(--cinnabar-line);
+  color: var(--cinnabar);
+  background: transparent;
+}
+
+.dock-rhyme-note.is-optional.is-rhyme-b {
+  border-color: var(--indigo-rhyme);
+  color: var(--indigo-rhyme);
+}
+
+.dock-stanza-divider {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.7rem;
+  color: var(--ink-faint);
+  letter-spacing: 0.14em;
+  margin: 2px 0;
+}
+
+.dock-stanza-divider::before,
+.dock-stanza-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--line);
+}
+
+.meter-legend {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  padding: 10px 12px;
+  background: var(--surface-strong);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  font-size: 0.73rem;
+  color: var(--ink-soft);
+}
+
+.legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.dock-actions {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 8px;
+  border-top: 1px dashed var(--line);
+}
+
+.dock-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 13px;
+  border-radius: 3px;
+  font-size: 0.8rem;
+  cursor: pointer;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-strong);
+  color: var(--ink-soft);
+  font-family: var(--font-display);
+  letter-spacing: 0.06em;
+  transition: all 0.18s ease;
+}
+
+.dock-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent-strong);
+}
+
+.dock-btn.is-collected {
+  border-color: var(--cinnabar-line);
+  background: var(--cinnabar-soft);
+  color: var(--cinnabar);
+  font-weight: 600;
+}
+
+/* 右上角「格律竹签」控制组 */
+.meter-ribbon-bar {
+  position: absolute;
+  top: 22px;
+  right: 26px;
+  z-index: 15;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.meter-slip-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 2px;
+  background: var(--surface);
+  color: var(--ink-soft);
+  font-family: var(--font-display);
+  font-size: 0.78rem;
+  letter-spacing: 0.08em;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.meter-slip-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent-strong);
+}
+
+.meter-slip-btn.is-active {
+  border-color: var(--cinnabar-line);
+  background: var(--cinnabar-soft);
+  color: var(--cinnabar);
+}
+
+.meter-slip-btn.is-sub {
+  font-size: 0.74rem;
+  padding: 4px 9px;
+  border-style: dashed;
+}
+
+/* 叠放模式下的花笺轻图例条 */
+.inline-legend-bar {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  margin: -10px auto 18px;
+  padding: 7px 14px;
+  width: fit-content;
+  max-width: 100%;
+  border-radius: 3px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  font-size: 0.73rem;
+  color: var(--ink-soft);
+}
+
+.poetry-stage-paper.is-meter-overlay .inline-legend-bar {
+  display: flex;
+}
+
+.inline-legend-sep {
+  opacity: 0.35;
+}
+
+/* 叠放态下单行容器与字顶平仄 + 真实毛笔飞白圈 */
+.poetry-stage-paper.is-meter-overlay .verse-line-text {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: center;
+  line-height: 1.55;
+  padding-bottom: 8px;
+}
+
+.poetry-stage-paper.is-meter-overlay .verse-line-text::after {
+  bottom: -2px;
+}
+
+.char-cell {
+  position: relative;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 0 2px;
+  transition: padding-top 0.28s ease, margin 0.28s ease;
+}
+
+.poetry-stage-paper.is-meter-overlay .char-cell {
+  padding-top: 32px;
+  margin: 0 4px;
+}
+
+.poetry-stage-paper.is-meter-overlay .char-cell.has-rhyme {
+  margin: 0 12px 0 11px;
+}
+
+.char-cell.is-inline-marked .char-glyph {
+  border-bottom: 1.5px solid var(--cinnabar);
+  padding-bottom: 1px;
+}
+
+.char-punc {
+  display: inline-flex;
+  align-items: flex-end;
+  padding: 0 2px 0 1px;
+  color: var(--ink-soft);
+  transition: margin-left 0.26s ease;
+}
+
+.poetry-stage-paper.is-meter-overlay .char-cell.has-rhyme + .char-punc {
+  margin-left: 5px;
+}
+
+.tone-badge {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%) translateY(4px);
+  width: 10px;
+  height: 10px;
+  opacity: 0;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: opacity 0.26s ease, transform 0.26s ease;
+}
+
+.poetry-stage-paper.is-meter-overlay .tone-badge {
+  opacity: 0.92;
+  transform: translateX(-50%) translateY(0);
+}
+
+.char-glyph {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  min-width: 1.18em;
+  height: 1.32em;
+}
+
+.rhyme-brush-ring {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 2.08em;
+  height: 2.08em;
+  --ring-rot: 0deg;
+  transform: translate(-50%, -48%) scale(0.84) rotate(calc(var(--ring-rot) - 6deg));
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  opacity: 0;
+  -webkit-mask-image: var(--brush-ring-v1);
+  mask-image: var(--brush-ring-v1);
+  -webkit-mask-size: contain;
+  mask-size: contain;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  mask-position: center;
+  background-color: var(--cinnabar);
+  transition: opacity 0.3s ease, transform 0.36s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.rhyme-brush-ring.is-v1 {
+  -webkit-mask-image: var(--brush-ring-v1);
+  mask-image: var(--brush-ring-v1);
+  width: 2.12em;
+  height: 2.12em;
+  --ring-rot: -2deg;
+}
+
+.rhyme-brush-ring.is-v2 {
+  -webkit-mask-image: var(--brush-ring-v2);
+  mask-image: var(--brush-ring-v2);
+  width: 2.06em;
+  height: 2.08em;
+  --ring-rot: 3deg;
+}
+
+.rhyme-brush-ring.is-v3 {
+  -webkit-mask-image: var(--brush-ring-v3);
+  mask-image: var(--brush-ring-v3);
+  width: 1.94em;
+  height: 2.22em;
+  --ring-rot: -1deg;
+}
+
+.rhyme-brush-ring.is-v4 {
+  -webkit-mask-image: var(--brush-ring-v4);
+  mask-image: var(--brush-ring-v4);
+  width: 1.96em;
+  height: 2.20em;
+  --ring-rot: 2deg;
+}
+
+.poetry-stage-paper.is-meter-overlay .rhyme-brush-ring {
+  opacity: 0.90;
+  transform: translate(-50%, -48%) scale(1) rotate(var(--ring-rot));
+}
+
+.rhyme-brush-ring.is-optional.is-half-a {
+  -webkit-mask-image: var(--brush-half-v2);
+  mask-image: var(--brush-half-v2);
+  width: 2.06em;
+  height: 2.08em;
+  --ring-rot: -2deg;
+}
+
+.rhyme-brush-ring.is-optional.is-half-b {
+  -webkit-mask-image: var(--brush-half-v3);
+  mask-image: var(--brush-half-v3);
+  width: 1.96em;
+  height: 2.18em;
+  --ring-rot: 2deg;
+}
+
+.poetry-stage-paper.is-meter-overlay .rhyme-brush-ring.is-optional {
+  opacity: 0.66;
+}
+
+.rhyme-brush-ring.rhyme-b {
+  background-color: var(--indigo-rhyme);
+}
+
+.dock-sym-cell .rhyme-brush-ring {
+  width: 30px;
+  height: 30px;
+  opacity: 0.90;
+  transform: translate(-50%, -50%) scale(1) rotate(var(--ring-rot));
+}
+
+.dock-sym-cell .rhyme-brush-ring.is-v3,
+.dock-sym-cell .rhyme-brush-ring.is-v4,
+.dock-sym-cell .rhyme-brush-ring.is-optional.is-half-b {
+  width: 28px;
+  height: 33px;
+}
+
+.dock-sym-cell .rhyme-brush-ring.is-optional {
+  opacity: 0.66;
+}
+
+.legend-brush-icon {
+  display: inline-block;
+  width: 17px;
+  height: 17px;
+  -webkit-mask-image: var(--brush-ring-v1);
+  mask-image: var(--brush-ring-v1);
+  -webkit-mask-size: contain;
+  mask-size: contain;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  mask-position: center;
+  background-color: var(--cinnabar);
+  vertical-align: middle;
+}
+
+.legend-brush-icon.is-optional {
+  -webkit-mask-image: var(--brush-half-v2);
+  mask-image: var(--brush-half-v2);
+  opacity: 0.72;
+}
+
+.legend-brush-icon.is-shift {
+  background-color: var(--indigo-rhyme);
+}
+
+/* 换韵微标：纯 CSS 伪元素生成文字，绝不进入划词选区 */
+.rhyme-shift-chip {
+  position: absolute;
+  right: -19px;
+  top: -10px;
+  font-size: 0.58rem;
+  line-height: 1;
+  color: var(--indigo-rhyme);
+  opacity: 0;
+  transition: opacity 0.26s ease;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.rhyme-shift-chip::after {
+  content: "换";
+}
+
+.poetry-stage-paper.is-meter-overlay .rhyme-shift-chip {
+  opacity: 0.92;
+}
+
+/* 单字悬停声律浮卡 */
+.char-tooltip {
+  position: fixed;
+  z-index: 1250;
+  transform: translate(-50%, -100%);
+  margin-top: -8px;
+  padding: 4px 10px;
+  border-radius: 3px;
+  background: var(--surface-strong);
+  border: 1px solid var(--line-strong);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.24);
+  font-size: 0.74rem;
+  color: var(--ink);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.char-tooltip b {
+  color: var(--cinnabar);
+  margin-right: 4px;
+}
+
+/* 私藏词谱列表行 */
+.meter-saved-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.meter-saved-info {
+  display: grid;
+  gap: 4px;
+  cursor: pointer;
+  flex: 1;
+  min-width: 220px;
+}
+
+.meter-saved-name {
+  font-family: var(--font-display);
+  font-size: 1.02rem;
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.meter-saved-info:hover .meter-saved-name {
+  color: var(--cinnabar);
+}
+
+.meter-saved-meta {
+  font-size: 0.76rem;
+  color: var(--ink-soft);
+}
+
+.meter-saved-actions {
+  display: inline-flex;
+  gap: 10px;
+  align-items: center;
+}
+
+/* 9. 响应式布局 */
+@media (max-width: 900px) {
+  .desk-split-stage.is-docked-left {
+    grid-template-columns: 1fr;
+  }
+  .meter-ribbon-bar {
+    position: static;
+    justify-content: flex-end;
+    margin-bottom: 10px;
+  }
+}
+
 @media (max-width: 720px) {
   .poetry-stage-paper {
     padding: 34px 20px 42px;
@@ -1643,6 +2325,11 @@ html[data-theme="dark"] .verse-line.is-excerpt-liked .verse-line-text {
   }
   .notebook-ear-tabs {
     right: 12px;
+    gap: 4px;
+  }
+  .poetry-seg-btn.notebook-ear {
+    padding: 6px 10px 7px;
+    font-size: 0.76rem;
   }
   .notebook-item {
     flex-wrap: wrap;
