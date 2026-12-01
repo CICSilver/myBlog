@@ -660,5 +660,490 @@ class FitnessImportTest(unittest.TestCase):
                          [("2026-09-09", 65)])
 
 
+
+class FitnessAutoSaveFrontendTest(unittest.TestCase):
+    def _find_node(self):
+        import shutil
+        return shutil.which("node") or (
+            "/usr/local/node24/bin/node"
+            if Path("/usr/local/node24/bin/node").exists()
+            else None
+        )
+
+    def test_fitness_js_autosave_behavior(self):
+        node = self._find_node()
+        if not node:
+            self.skipTest("node runtime unavailable")
+
+        import subprocess
+        js_file = Path(__file__).resolve().parents[1] / "static" / "js" / "fitness.js"
+        harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert");
+
+const scriptCode = fs.readFileSync(process.argv[1], "utf8");
+
+function makeElement(tag, attrs = {}) {
+  const listeners = {};
+  const el = {
+    tagName: tag.toUpperCase(),
+    id: attrs.id || "",
+    className: attrs.className || "",
+    dataset: Object.assign({}, attrs.dataset || {}),
+    value: attrs.value !== undefined ? String(attrs.value) : "",
+    textContent: attrs.textContent || "",
+    innerHTML: "",
+    disabled: false,
+    hidden: false,
+    style: {},
+    scrollHeight: 24,
+    children: [],
+    parentNode: null,
+    attributes: {},
+    classList: {
+      set: new Set((attrs.className || "").split(/\s+/).filter(Boolean)),
+      add(c) { this.set.add(c); el.className = Array.from(this.set).join(" "); },
+      remove(c) { this.set.delete(c); el.className = Array.from(this.set).join(" "); },
+      toggle(c, force) {
+        const on = force === undefined ? !this.set.has(c) : Boolean(force);
+        if (on) this.set.add(c); else this.set.delete(c);
+        el.className = Array.from(this.set).join(" ");
+        return on;
+      },
+      contains(c) { return this.set.has(c); }
+    },
+    setAttribute(k, v) { this.attributes[k] = String(v); },
+    getAttribute(k) { return this.attributes[k] || null; },
+    addEventListener(type, fn) {
+      listeners[type] = listeners[type] || [];
+      listeners[type].push(fn);
+    },
+    dispatchEvent(evt) {
+      evt.target = evt.target || this;
+      evt.preventDefault = evt.preventDefault || (() => {});
+      let cur = this;
+      while (cur) {
+        const list = (cur._listeners && cur._listeners[evt.type]) || [];
+        for (const fn of list) fn.call(cur, evt);
+        cur = cur.parentNode;
+      }
+    },
+    _listeners: listeners,
+    appendChild(child) {
+      child.parentNode = this;
+      this.children.push(child);
+      return child;
+    },
+    insertBefore(child, ref) {
+      child.parentNode = this;
+      const idx = this.children.indexOf(ref);
+      if (idx === -1) this.children.push(child);
+      else this.children.splice(idx, 0, child);
+      return child;
+    },
+    remove() {
+      if (!this.parentNode) return;
+      const i = this.parentNode.children.indexOf(this);
+      if (i !== -1) this.parentNode.children.splice(i, 1);
+      this.parentNode = null;
+    },
+    replaceChildren() {
+      for (const c of this.children) c.parentNode = null;
+      this.children = [];
+    },
+    contains(node) {
+      let cur = node;
+      while (cur) {
+        if (cur === this) return true;
+        cur = cur.parentNode;
+      }
+      return false;
+    },
+    focus() {},
+    scrollIntoView() {},
+    matches(sel) {
+      return sel.split(",").map(s => s.trim()).some(part => {
+        if (part === "input" || part === "textarea" || part === "select" || part === "button") {
+          return this.tagName.toLowerCase() === part;
+        }
+        if (part.startsWith(".")) return this.classList.contains(part.slice(1)) || String(this.className || "").split(/\s+/).includes(part.slice(1));
+        if (part.startsWith("#")) return this.id === part.slice(1);
+        const mAttr = part.match(/^\[([a-zA-Z0-9_-]+)(?:="([^"]*)")?\]$/);
+        if (mAttr) {
+          const [, name, val] = mAttr;
+          if (name.startsWith("data-")) {
+            const camel = name.slice(5).replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
+            if (!(camel in this.dataset)) return false;
+            return val === undefined ? true : String(this.dataset[camel]) === val;
+          }
+          if (!(name in this.attributes)) return false;
+          return val === undefined ? true : this.attributes[name] === val;
+        }
+        const mTagAttr = part.match(/^([a-z]+)\[([a-zA-Z0-9_-]+)(?:="([^"]*)")?\]$/);
+        if (mTagAttr) {
+          return this.tagName.toLowerCase() === mTagAttr[1] && this.matches("[" + mTagAttr[2] + (mTagAttr[3] !== undefined ? '="' + mTagAttr[3] + '"' : "") + "]");
+        }
+        return false;
+      });
+    },
+    closest(sel) {
+      let cur = this;
+      while (cur) {
+        if (cur.matches && cur.matches(sel)) return cur;
+        cur = cur.parentNode;
+      }
+      return null;
+    },
+    querySelectorAll(sel) {
+      const out = [];
+      const walk = (node) => {
+        for (const ch of node.children) {
+          if (ch.matches && ch.matches(sel)) out.push(ch);
+          walk(ch);
+        }
+      };
+      walk(this);
+      return out;
+    },
+    querySelector(sel) {
+      return this.querySelectorAll(sel)[0] || null;
+    },
+    get firstElementChild() { return this.children[0] || null; },
+    get nextSibling() {
+      if (!this.parentNode) return null;
+      const i = this.parentNode.children.indexOf(this);
+      return this.parentNode.children[i + 1] || null;
+    }
+  };
+  return el;
+}
+
+function createHarness(opts = {}) {
+  const storage = Object.assign({}, opts.initialStorage || {});
+  const localStorage = {
+    getItem: (k) => (k in storage ? storage[k] : null),
+    setItem: (k, v) => { storage[k] = String(v); },
+    removeItem: (k) => { delete storage[k]; },
+    _store: storage,
+  };
+
+  let nextTimerId = 1;
+  const timers = new Map();
+  let nowMs = opts.nowMs || Date.parse("2026-11-24T18:30:00+08:00");
+
+  const form = makeElement("section", {
+    dataset: {
+      fitnessForm: "",
+      endpoint: "/fitness",
+      entryDate: opts.entryDate || "2026-11-24",
+      saved: opts.saved ? "1" : "0",
+      weights: "9,13.5",
+    }
+  });
+  const head = makeElement("div", { className: "fit-composer-head" });
+  const saveState = makeElement("span", { dataset: { saveState: "" }, textContent: opts.saved ? "已保存" : "未保存" });
+  head.appendChild(saveState);
+  form.appendChild(head);
+
+  const stack = makeElement("div", { dataset: { exerciseStack: "" } });
+  form.appendChild(stack);
+
+  const card = makeElement("article", {
+    className: "fit-exercise is-unilateral",
+    dataset: { exercise: "弯举", kind: "unilateral" }
+  });
+  const cardVol = makeElement("span", { dataset: { exerciseVolume: "" }, textContent: "—" });
+  const cardIdx = makeElement("span", { className: "fit-exercise-index" });
+  const cardSides = makeElement("span", { className: "fit-exercise-sides" });
+  card.appendChild(cardIdx);
+  card.appendChild(cardSides);
+  card.appendChild(cardVol);
+  const setRow = makeElement("div", { className: "fit-set", dataset: { set: "" } });
+  const wInput = makeElement("input", { dataset: { field: "weight" }, value: opts.initialWeight || "" });
+  const lInput = makeElement("input", { dataset: { field: "left" }, value: opts.initialLeft || "" });
+  const rInput = makeElement("input", { dataset: { field: "right" }, value: opts.initialRight || "" });
+  setRow.appendChild(wInput);
+  setRow.appendChild(lInput);
+  setRow.appendChild(rInput);
+  card.appendChild(setRow);
+  stack.appendChild(card);
+
+  const addRow = makeElement("div", { dataset: { addRow: "" } });
+  form.appendChild(addRow);
+
+  const weightBodyInput = makeElement("input", { dataset: { field: "weight_kg", bodyField: "weight_kg" }, value: "" });
+  form.appendChild(weightBodyInput);
+
+  const rpeHint = makeElement("em", { dataset: { rpeHint: "" } });
+  form.appendChild(rpeHint);
+
+  const noteInput = makeElement("textarea", { id: "fit-note", dataset: { field: "note" }, value: "" });
+  form.appendChild(noteInput);
+
+  const repeatBtn = makeElement("button", { dataset: { repeatLast: "" } });
+  const statusEl = makeElement("p", { dataset: { fitnessStatus: "" } });
+  const submitBtn = makeElement("button", { dataset: { fitnessSubmit: "" }, textContent: "存入训练" });
+  form.appendChild(repeatBtn);
+  form.appendChild(statusEl);
+  form.appendChild(submitBtn);
+
+  const docListeners = {};
+  const winListeners = {};
+  const document = {
+    visibilityState: "visible",
+    querySelector(sel) {
+      if (sel === "[data-fitness-form]") return form;
+      return null;
+    },
+    createElement(tag) {
+      const el = makeElement(tag);
+      Object.defineProperty(el, "innerHTML", {
+        get() { return this._html || ""; },
+        set(val) {
+          this._html = String(val);
+          this.replaceChildren();
+          if (this._html.includes("data-draft-restore")) {
+            this.appendChild(makeElement("button", { dataset: { draftRestore: "" } }));
+          }
+          if (this._html.includes("data-draft-copy")) {
+            this.appendChild(makeElement("button", { dataset: { draftCopy: "" } }));
+          }
+          if (this._html.includes("data-draft-discard")) {
+            this.appendChild(makeElement("button", { dataset: { draftDiscard: "" } }));
+          }
+        }
+      });
+      return el;
+    },
+    addEventListener(t, fn) { (docListeners[t] = docListeners[t] || []).push(fn); },
+    dispatch(t) { (docListeners[t] || []).forEach(fn => fn({ type: t })); }
+  };
+
+  const calls = [];
+  let fetchResponder = async () => ({
+    ok: true,
+    json: async () => ({ status: "success", message: "今日训练保存成功。", totals: { volume: 198, sets: 1, partial: false } }),
+  });
+
+  const fetch = (url, init) => {
+    calls.push({ url, init, body: JSON.parse(init.body) });
+    return fetchResponder(url, init);
+  };
+
+  const windowObj = {
+    BLOG_CSRF_TOKEN: "csrf-test",
+    localStorage,
+    setTimeout(fn, ms) {
+      const id = nextTimerId++;
+      timers.set(id, { fn, at: nowMs + (ms || 0) });
+      return id;
+    },
+    clearTimeout(id) { timers.delete(id); },
+    addEventListener(t, fn) { (winListeners[t] = winListeners[t] || []).push(fn); },
+    dispatch(t) { (winListeners[t] || []).forEach(fn => fn({ type: t })); },
+    matchMedia: () => ({ matches: true }),
+    requestAnimationFrame: (fn) => fn(),
+    scrollY: 0,
+  };
+
+  const sandbox = {
+    window: windowObj,
+    document,
+    localStorage,
+    fetch,
+    navigator: { clipboard: { writeText: async () => {} } },
+    Date,
+    Number,
+    String,
+    Array,
+    Object,
+    JSON,
+    Boolean,
+    Math,
+    Error,
+    setTimeout: windowObj.setTimeout,
+    clearTimeout: windowObj.clearTimeout,
+  };
+  vm.runInNewContext(scriptCode, sandbox);
+
+  async function advance(ms) {
+    nowMs += ms;
+    while (true) {
+      let picked = null;
+      for (const [id, item] of timers.entries()) {
+        if (item.at <= nowMs && (!picked || item.at < picked.at)) {
+          picked = { id, fn: item.fn, at: item.at };
+        }
+      }
+      if (!picked) break;
+      timers.delete(picked.id);
+      picked.fn();
+      await new Promise(r => setImmediate(r));
+    }
+    await new Promise(r => setImmediate(r));
+  }
+
+  return {
+    form, saveState, statusEl, submitBtn, repeatBtn, wInput, lInput, rInput,
+    weightBodyInput, localStorage, document, windowObj, calls, advance,
+    setFetchResponder(fn) { fetchResponder = fn; }
+  };
+}
+
+(async () => {
+  // 1. Input triggers debounced auto-save, clears draft, updates state & button
+  {
+    const h = createHarness();
+    h.wInput.value = "9";
+    h.wInput.dispatchEvent({ type: "input" });
+    h.lInput.value = "11";
+    h.lInput.dispatchEvent({ type: "input" });
+    h.rInput.value = "11";
+    h.rInput.dispatchEvent({ type: "input" });
+
+    await h.advance(500);
+    assert.strictEqual(h.calls.length, 0, "should wait for debounce");
+    await h.advance(500);
+    assert.strictEqual(h.calls.length, 1, "should auto-save after debounce");
+    assert.strictEqual(h.calls[0].url, "/fitness");
+    assert.strictEqual(h.calls[0].init.headers["X-CSRF-Token"], "csrf-test");
+    assert.strictEqual(h.calls[0].body.exercises[0].sets[0].left, 11);
+    assert.strictEqual(h.localStorage.getItem("fitness-draft"), null, "draft cleared after auto-save");
+    assert(h.saveState.textContent.startsWith("已自动保存 "), "saveState should confirm auto-save");
+    assert.strictEqual(h.submitBtn.textContent, "更新训练");
+
+    // Dedup: identical change should not send another POST
+    h.rInput.dispatchEvent({ type: "change" });
+    await h.advance(1000);
+    assert.strictEqual(h.calls.length, 1, "unchanged payload must not re-POST");
+  }
+
+  // 2. Body metric change does NOT trigger workout auto-save when no exercises
+  {
+    const h = createHarness();
+    h.weightBodyInput.value = "62.5";
+    h.weightBodyInput.dispatchEvent({ type: "input" });
+    h.weightBodyInput.dispatchEvent({ type: "change" });
+    await h.advance(1200);
+    assert.strictEqual(h.calls.length, 1);
+    assert.strictEqual(h.calls[0].url, "/fitness/body");
+  }
+
+  // 3. In-flight serialization: edit during pending save triggers follow-up save with latest value
+  {
+    const h = createHarness();
+    let resolveFirst;
+    let count = 0;
+    h.setFetchResponder(() => {
+      count += 1;
+      if (count === 1) {
+        return new Promise((resolve) => {
+          resolveFirst = () => resolve({
+            ok: true,
+            json: async () => ({ status: "success", totals: { volume: 198, sets: 1, partial: false } })
+          });
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        json: async () => ({ status: "success", totals: { volume: 216, sets: 1, partial: false } })
+      });
+    });
+
+    h.wInput.value = "9"; h.lInput.value = "10"; h.rInput.value = "10";
+    h.rInput.dispatchEvent({ type: "input" });
+    await h.advance(1000);
+    assert.strictEqual(h.calls.length, 1);
+
+    h.lInput.value = "12"; h.rInput.value = "12";
+    h.rInput.dispatchEvent({ type: "input" });
+    await h.advance(1000);
+    assert.strictEqual(h.calls.length, 1, "must not send concurrent POST while in-flight");
+
+    resolveFirst();
+    await new Promise(r => setImmediate(r));
+    await h.advance(400);
+    assert.strictEqual(h.calls.length, 2, "must flush latest edit after first completes");
+    assert.strictEqual(h.calls[1].body.exercises[0].sets[0].left, 12);
+    assert.strictEqual(h.localStorage.getItem("fitness-draft"), null);
+  }
+
+  // 4. Network failure preserves localStorage draft and shows explicit failure state
+  {
+    const h = createHarness();
+    h.setFetchResponder(async () => ({
+      ok: false,
+      json: async () => ({ message: "服务暂时不可用" })
+    }));
+    h.wInput.value = "9"; h.lInput.value = "8"; h.rInput.value = "8";
+    h.rInput.dispatchEvent({ type: "input" });
+    await h.advance(1000);
+    assert.strictEqual(h.calls.length, 1);
+    assert(h.localStorage.getItem("fitness-draft") !== null, "draft must stay on failure");
+    assert(h.saveState.textContent.includes("失败"), "saveState must show failure");
+  }
+
+  // 5. visibilitychange hidden flushes unsaved edit immediately with keepalive: true
+  {
+    const h = createHarness();
+    h.wInput.value = "13.5"; h.lInput.value = "10"; h.rInput.value = "10";
+    h.rInput.dispatchEvent({ type: "input" });
+    await h.advance(200);
+    assert.strictEqual(h.calls.length, 0);
+    h.document.visibilityState = "hidden";
+    h.document.dispatch("visibilitychange");
+    await new Promise(r => setImmediate(r));
+    assert.strictEqual(h.calls.length, 1, "hidden must flush immediately");
+    assert.strictEqual(h.calls[0].init.keepalive, true);
+  }
+
+  // 6. Stale cross-day draft surfaces a visible warning bar instead of vanishing silently
+  {
+    const staleDraft = JSON.stringify({
+      entry_date: "2026-11-23",
+      exercises: [{ name: "弯举", sets: [{ weight: 9, left: 11, right: 11, note: "" }] }],
+      saved_at: Date.parse("2026-11-23T18:26:17+08:00")
+    });
+    const h = createHarness({
+      entryDate: "2026-11-24",
+      initialStorage: { "fitness-draft": staleDraft }
+    });
+    const bar = h.form.querySelector(".fit-draft-bar");
+    assert(bar !== null, "stale cross-day draft must show a warning bar");
+    assert(bar._html.includes("2026-11-23"), "bar must mention stale draft date");
+    assert(bar._html.includes("弯举"), "bar must mention stale exercise name");
+  }
+
+  // 7. Clicking repeat-last writes draft but does not auto-POST empty reps before user edits
+  {
+    const h = createHarness();
+    h.repeatBtn.dispatchEvent({ type: "click" });
+    await h.advance(1500);
+    assert.strictEqual(h.calls.length, 0, "repeat-last alone must not auto-POST");
+  }
+
+  console.log("ALL_FITNESS_AUTOSAVE_BEHAVIOR_TESTS_PASSED");
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+"""
+        result = subprocess.run(
+            [node, "-e", harness, str(js_file)],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        self.assertEqual(
+            result.returncode,
+            0,
+            msg="Node autosave test failed:\nSTDOUT:\n{}\nSTDERR:\n{}".format(
+                result.stdout, result.stderr
+            ),
+        )
+        self.assertIn("ALL_FITNESS_AUTOSAVE_BEHAVIOR_TESTS_PASSED", result.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

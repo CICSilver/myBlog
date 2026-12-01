@@ -208,13 +208,21 @@
         if (saveState) saveState.textContent = "未保存";
     }
 
-    // 点击类的改动（加减组、切类型/RPE）也要落进草稿。
+    // 点击类的改动（加减组、切类型/RPE）也要落进草稿并触发自动保存。
     form.addEventListener("click", function (event) {
         // 草稿提示条上那两个按钮管的是草稿本身，不是表单内容。它们的处理
         // 跑在前面（目标阶段），这里再排一次写入的话，刚丢弃的草稿 600ms
         // 后又回来了。
         if (event.target.closest(".fit-draft-bar")) return;
-        if (event.target.closest("button")) scheduleDraft();
+        if (event.target.closest("[data-fitness-submit]")) return;
+        if (event.target.closest("[data-repeat-last]")) {
+            scheduleDraft();
+            return;
+        }
+        if (event.target.closest("button")) {
+            scheduleDraft();
+            scheduleAutoSave();
+        }
     });
 
     function activeValue(group) {
@@ -441,18 +449,27 @@
     });
 
     // 选了负重才露出重量框；换回别的做法，刚填的重量就不该留在那儿。
+    // 普通训练输入框失焦确认后也像体重那样尽快自动保存。
     form.addEventListener("change", function (event) {
-        if (event.target.dataset.field !== "variant") return;
-        const row = event.target.closest(".fit-set");
-        const weighted = event.target.value === WEIGHTED;
-        row.classList.toggle("is-weighted", weighted);
-        const added = row.querySelector('.is-added [data-field="weight"]');
-        if (added && !weighted) added.value = "";
-        if (added && weighted) added.focus();
-        const card = row.closest(".fit-exercise");
-        if (card) refresh(card);
-        markDirty();
-        scheduleDraft();
+        if (event.target.dataset.bodyField) return;
+        if (event.target.dataset.field === "variant") {
+            const row = event.target.closest(".fit-set");
+            const weighted = event.target.value === WEIGHTED;
+            row.classList.toggle("is-weighted", weighted);
+            const added = row.querySelector('.is-added [data-field="weight"]');
+            if (added && !weighted) added.value = "";
+            if (added && weighted) added.focus();
+            const card = row.closest(".fit-exercise");
+            if (card) refresh(card);
+            markDirty();
+            scheduleDraft();
+            scheduleAutoSave();
+            return;
+        }
+        if (event.target.matches("input, textarea, select")) {
+            scheduleDraft();
+            scheduleAutoSave(350);
+        }
     });
 
     // 备注框跟着内容长高，别让长备注藏在一行里。
@@ -462,6 +479,7 @@
     }
 
     form.addEventListener("input", function (event) {
+        if (event.target.dataset.bodyField) return;
         if (event.target.dataset.field === "note") {
             // 整场备注也叫 note，但它不在任何一组里；没有行就只长高，别去摸 null。
             const row = event.target.closest(".fit-set");
@@ -472,6 +490,7 @@
         if (card) refresh(card);
         markDirty();
         scheduleDraft();
+        scheduleAutoSave();
     });
 
     // 重量档位：手头的哑铃就这几档，给个候选省得把 6.5 打成 65。
@@ -580,27 +599,93 @@
         };
     }
 
-    // ---------------------------------------------------------------- 草稿 ----
-    /* 一次训练的录入常常跨大半天：早上称体重，晚上才练完回来补组数。
-       中间关掉页面不该把输入弄丢，所以每次改动都把整张表单写进 localStorage。
-
-       恢复的策略分两种，因为风险不一样：
-         服务端今天还没有记录 —— 直接恢复，没有什么可覆盖的；
-         服务端已经有记录 —— 只提示，让人自己决定。草稿可能是另一台设备
-         保存之前留下的残影，静默盖上去就等于偷偷回滚了一次保存。 */
+    // -------------------------------------------------------- 草稿与自动保存 ----
+    /* 训练记录和体重一样改动后自动落库，不再强依赖最后点一次“存入训练”。
+       本地 localStorage 仅作断网/异常时的兜底草稿：
+         每次编辑先排本地草稿（600ms），再排自动同步（900ms，失焦 350ms）；
+         真正收到服务端 200 后才清除本地草稿并显示“已自动保存 HH:MM”；
+         切后台或关闭页面时如果仍有未同步改动，用 keepalive 立刻冲刷一次。 */
     const DRAFT_KEY = "fitness-draft";
+    const AUTO_SAVE_DELAY = 900;
     let draftTimer = null;
+    let autoSaveTimer = null;
+    let saving = false;
+    let rerunAfterSave = false;
+    let lastKeepaliveSignature = "";
 
-    function readDraft() {
+    function workoutSignature(payload) {
+        return JSON.stringify({
+            entry_date: payload.entry_date,
+            day_type: payload.day_type,
+            exercises: payload.exercises,
+            rpe: payload.rpe,
+            note: payload.note,
+        });
+    }
+
+    function isIntegerInRange(value, min, max) {
+        return value != null && Number.isInteger(value) && value >= min && value <= max;
+    }
+
+    function canAutoSave(payload) {
+        if (!payload) return false;
+        if (payload.rpe != null && !isIntegerInRange(payload.rpe, 1, 10)) return false;
+        if (payload.day_type === "休息") {
+            return payload.exercises.length === 0;
+        }
+        if (!payload.exercises.length) return false;
+        return payload.exercises.every(function (exercise) {
+            const kind = KINDS[exercise.name];
+            if (!kind || !exercise.sets || !exercise.sets.length) return false;
+            return exercise.sets.every(function (set) {
+                if (kind === "static") {
+                    return isIntegerInRange(set.seconds, 1, 3600);
+                }
+                if (kind === "bodyweight") {
+                    if (!isIntegerInRange(set.left, 1, 500)) return false;
+                    if (set.variant === WEIGHTED) {
+                        return set.weight != null && set.weight >= 0.5 && set.weight <= 200;
+                    }
+                    return true;
+                }
+                if (set.weight != null && (set.weight < 0 || set.weight > 200)) return false;
+                if (set.left != null && !isIntegerInRange(set.left, 1, 500)) return false;
+                if (set.right != null && !isIntegerInRange(set.right, 1, 500)) return false;
+                return set.weight != null || set.left != null || set.right != null || !!set.note;
+            });
+        });
+    }
+
+    function buildAutoSavePayload(payload) {
+        // 体重和腰围已有独立自动保存接口；自动存训练时跳过尚未输完的越界身体数字，
+        // 避免把正在修改的体重半成品带进去导致整次训练被后端 400 拦下。
+        const copy = Object.assign({}, payload);
+        if (copy.weight_kg != null && (copy.weight_kg < 20 || copy.weight_kg > 300)) {
+            copy.weight_kg = null;
+        }
+        if (copy.waist_cm != null && (copy.waist_cm < 30 || copy.waist_cm > 200)) {
+            copy.waist_cm = null;
+        }
+        return copy;
+    }
+
+    let lastSyncedSignature = form.dataset.saved === "1" ? workoutSignature(collect()) : "";
+
+    function readRawDraft() {
         try {
             const raw = localStorage.getItem(DRAFT_KEY);
             if (!raw) return null;
             const draft = JSON.parse(raw);
-            // 隔天的草稿没有意义，当天才认。
-            return draft && draft.entry_date === form.dataset.entryDate ? draft : null;
+            return draft && typeof draft === "object" ? draft : null;
         } catch (error) {
             return null;
         }
+    }
+
+    function readDraft() {
+        const draft = readRawDraft();
+        // 隔天的草稿不自动填进今天的表单，由 restoreDraft 单独提示。
+        return draft && draft.entry_date === form.dataset.entryDate ? draft : null;
     }
 
     function writeDraft() {
@@ -608,7 +693,14 @@
             const payload = collect();
             payload.saved_at = Date.now();
             localStorage.setItem(DRAFT_KEY, JSON.stringify(payload));
-            if (saveState) saveState.textContent = "草稿已存 " + clock(payload.saved_at);
+            if (saveState && !saving) {
+                const sig = workoutSignature(payload);
+                if (sig !== lastSyncedSignature) {
+                    saveState.textContent = canAutoSave(payload)
+                        ? "等待自动保存…"
+                        : "未保存（仅本地草稿）";
+                }
+            }
         } catch (error) {
             // 无痕模式、存储配额满——存不下就算了，不该拦着人继续录入。
         }
@@ -618,6 +710,7 @@
         // 先把待写的那次掐掉。点"丢弃"、点"保存"都是点按钮，按钮一律排一次
         // 草稿；不取消的话 600ms 后它又把刚删掉的草稿原样写回来。
         window.clearTimeout(draftTimer);
+        window.clearTimeout(autoSaveTimer);
         try { localStorage.removeItem(DRAFT_KEY); } catch (error) { /* 同上 */ }
     }
 
@@ -628,8 +721,17 @@
     }
 
     function scheduleDraft() {
+        lastKeepaliveSignature = "";
         window.clearTimeout(draftTimer);
         draftTimer = window.setTimeout(writeDraft, 600);
+    }
+
+    function scheduleAutoSave(delay) {
+        lastKeepaliveSignature = "";
+        window.clearTimeout(autoSaveTimer);
+        autoSaveTimer = window.setTimeout(function () {
+            saveWorkout({ manual: false });
+        }, typeof delay === "number" ? delay : AUTO_SAVE_DELAY);
     }
 
     function applyDraft(draft) {
@@ -664,25 +766,59 @@
 
     (function restoreDraft() {
         const draft = readDraft();
-        if (!draft) return;
+        if (!draft) {
+            // 如果留着前几天没同步上去的草稿，显式提醒出来，不再默默吞掉。
+            const stale = readRawDraft();
+            if (stale && stale.entry_date && stale.entry_date !== form.dataset.entryDate
+                && Array.isArray(stale.exercises) && stale.exercises.length) {
+                const names = stale.exercises.map(function (item) { return item.name; }).join("、");
+                const bar = document.createElement("div");
+                bar.className = "fit-draft-bar";
+                bar.innerHTML = "<span>发现一份 " + escapeHTML(stale.entry_date)
+                    + " 未同步的本地草稿（" + escapeHTML(names) + "），因已跨天未自动落库。</span>"
+                    + '<button type="button" data-draft-copy>复制草稿</button>'
+                    + '<button type="button" data-draft-discard>丢弃</button>';
+                form.insertBefore(bar, form.firstElementChild.nextSibling);
+                bar.querySelector("[data-draft-copy]").addEventListener("click", function () {
+                    const text = JSON.stringify(stale, null, 2);
+                    if (navigator.clipboard && navigator.clipboard.writeText) {
+                        navigator.clipboard.writeText(text).then(function () {
+                            say("已复制 " + stale.entry_date + " 的本地草稿。", "ok");
+                        }).catch(function () {
+                            say("复制失败，请稍后重试。", "error");
+                        });
+                    } else {
+                        say("当前浏览器不支持一键复制。", "error");
+                    }
+                });
+                bar.querySelector("[data-draft-discard]").addEventListener("click", function () {
+                    dropDraft();
+                    bar.remove();
+                    say("过期草稿已丢弃。");
+                });
+            }
+            return;
+        }
         const alreadySaved = form.dataset.saved === "1";
         if (!alreadySaved) {
             applyDraft(draft);
-            say("已恢复 " + clock(draft.saved_at) + " 的草稿，还没存进去。");
+            say("已恢复 " + clock(draft.saved_at) + " 的未同步草稿，正在自动保存…");
+            scheduleAutoSave(400);
             return;
         }
         // 服务端已有记录：给个选择，不擅自覆盖。
         const bar = document.createElement("div");
         bar.className = "fit-draft-bar";
         bar.innerHTML = '<span>有一份 ' + clock(draft.saved_at)
-            + ' 的未保存草稿，和已存的记录不一定一致。</span>'
+            + ' 的未同步草稿，和已存的记录不一定一致。</span>'
             + '<button type="button" data-draft-restore>恢复草稿</button>'
             + '<button type="button" data-draft-discard>丢弃</button>';
         form.insertBefore(bar, form.firstElementChild.nextSibling);
         bar.querySelector("[data-draft-restore]").addEventListener("click", function () {
             applyDraft(draft);
             bar.remove();
-            say("已恢复草稿，确认无误后记得保存。");
+            say("已恢复草稿，正在自动同步…");
+            scheduleAutoSave(400);
         });
         bar.querySelector("[data-draft-discard]").addEventListener("click", function () {
             dropDraft();
@@ -730,36 +866,115 @@
         });
     })();
 
-    submit.addEventListener("click", async function () {
+    submit.addEventListener("click", function () {
+        window.clearTimeout(autoSaveTimer);
+        saveWorkout({ manual: true });
+    });
+
+    function flushBeforeLeave() {
+        window.clearTimeout(autoSaveTimer);
         const payload = collect();
-        if (!payload.exercises.length) {
-            say("至少记一个动作。", "error");
+        const sig = workoutSignature(payload);
+        if (sig === lastSyncedSignature || sig === lastKeepaliveSignature) return;
+        writeDraft();
+        if (!canAutoSave(payload)) return;
+        lastKeepaliveSignature = sig;
+        saveWorkout({ manual: false, keepalive: true });
+    }
+
+    document.addEventListener("visibilitychange", function () {
+        if (document.visibilityState === "hidden") flushBeforeLeave();
+    });
+    window.addEventListener("pagehide", flushBeforeLeave);
+
+    async function saveWorkout(options) {
+        const manual = Boolean(options && options.manual);
+        const keepalive = Boolean(options && options.keepalive);
+
+        if (saving && !keepalive) {
+            rerunAfterSave = true;
             return;
         }
-        submit.disabled = true;
-        say("正在保存…");
+
+        const payload = collect();
+        const sig = workoutSignature(payload);
+
+        if (manual) {
+            if (!payload.exercises.length && payload.day_type !== "休息") {
+                say("至少记一个动作。", "error");
+                return;
+            }
+        } else {
+            if (sig === lastSyncedSignature) {
+                if (form.dataset.saved === "1") {
+                    dropDraft();
+                    if (saveState && saveState.textContent === "未保存") {
+                        saveState.textContent = "已保存";
+                    }
+                }
+                return;
+            }
+            if (!canAutoSave(payload)) return;
+        }
+
+        const bodyPayload = manual ? payload : buildAutoSavePayload(payload);
+        saving = true;
+        if (manual) {
+            submit.disabled = true;
+            say("正在保存…");
+        }
+        if (saveState) saveState.textContent = "保存中…";
+
         try {
             const response = await fetch(form.dataset.endpoint, {
                 method: "POST",
+                keepalive: keepalive,
                 headers: {
                     "Content-Type": "application/json",
                     "X-CSRF-Token": window.BLOG_CSRF_TOKEN || "",
                 },
-                body: JSON.stringify(payload),
+                body: JSON.stringify(bodyPayload),
             });
             const result = await response.json().catch(function () { return {}; });
             if (!response.ok) throw new Error(result.message || "保存失败，请再试一次。");
-            const partial = result.totals && result.totals.partial;
-            say((result.message || "已保存。")
-                + (partial ? " 有组没填完，今天的容量算不出来。" : ""), partial ? "error" : "ok");
-            // 存进去了，草稿就没有意义了；留着它下次进来会弹"有一份未保存草稿"。
-            dropDraft();
-            if (saveState) saveState.textContent = "已保存";
+
+            lastSyncedSignature = sig;
+            form.dataset.saved = "1";
             submit.textContent = "更新训练";
+
+            const partial = result.totals && result.totals.partial;
+            const nowText = clock(Date.now());
+            const latestSig = workoutSignature(collect());
+            if (latestSig !== sig) {
+                // 请求返回前表单又有了新改动：保留新草稿并马上补同步。
+                rerunAfterSave = true;
+                if (saveState) saveState.textContent = "等待自动保存…";
+            } else {
+                // 存进去了，草稿就没有意义了；留着它下次进来会弹"有一份未同步草稿"。
+                dropDraft();
+                if (saveState) {
+                    saveState.textContent = (manual ? "已保存 " : "已自动保存 ") + nowText;
+                }
+                if (manual) {
+                    say((result.message || "已保存。")
+                        + (partial ? " 有组没填完，今天的容量算不出来。" : ""), partial ? "error" : "ok");
+                } else {
+                    say("训练已自动保存（" + nowText + "）"
+                        + (partial ? "，有组还没填完次数。" : "。"), "ok");
+                }
+            }
         } catch (error) {
-            say(error.message, "error");
+            writeDraft();
+            if (saveState) saveState.textContent = "保存失败（已留本地草稿）";
+            say((error.message || "保存失败")
+                + (manual ? "" : "，已暂存本地草稿，可稍后重试或点右侧按钮保存。"), "error");
         } finally {
-            submit.disabled = false;
+            saving = false;
+            if (manual) submit.disabled = false;
+            if (rerunAfterSave) {
+                rerunAfterSave = false;
+                scheduleAutoSave(300);
+            }
         }
-    });
+    }
 })();
