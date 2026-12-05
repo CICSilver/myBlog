@@ -1073,7 +1073,7 @@ html[data-theme="dark"] .book-item:focus-within .book-volume {
 /* ============================================================
    3. 藏书登记卡 / 修润藏书 弹窗
    ============================================================ */
-.modal-overlay {
+.study-page .modal-overlay {
   position: fixed;
   inset: 0;
   z-index: 95;
@@ -1082,6 +1082,9 @@ html[data-theme="dark"] .book-item:focus-within .book-volume {
   place-items: center;
   padding: 20px;
   overflow-y: auto;
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
 }
 .exlibris-modal {
   width: min(470px, 100%);

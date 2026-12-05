@@ -37,7 +37,7 @@
       <link rel="stylesheet" href="https://fonts.loli.net/css2?family=Noto+Serif+SC:wght@400;600&display=swap">
     </noscript>
     <link rel="stylesheet" type="text/css" href="{{ url_for('static', filename='css/style.css', v='20261124-v2') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/study.css') }}?v=20261201">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/study.css') }}?v=20261205">
   </head>
   <body class="study-reader-page">
     {% set boot_book = book if book is defined and book else {} %}
@@ -52,7 +52,7 @@
         </div>
 
         <div class="reader-book-crumb" id="readerCrumb">
-          <strong>《{{ boot_book.get('title', '展卷阅读') if boot_book is mapping else '展卷阅读' }}</strong>》
+          <strong>《{{ boot_book.get('title', '展卷阅读') if boot_book is mapping else '展卷阅读' }}》</strong>
         </div>
 
         <div class="reader-top-right">

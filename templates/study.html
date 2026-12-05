@@ -5,7 +5,7 @@
 
 {% block extra_head %}
 <meta name="csrf-token" content="{{ csrf_token() }}">
-<link rel="stylesheet" href="{{ url_for('static', filename='css/study.css') }}?v=20261201">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/study.css') }}?v=20261205">
 {% endblock %}
 
 {% block site_header %}
@@ -235,5 +235,5 @@
 {% block extra_scripts %}
 <script id="study-initial-data" type="application/json">{{ (dashboard if dashboard is defined and dashboard else {}) | tojson }}</script>
 <script>window.STUDY_MAX_BOOK_MB = {{ max_book_mb | default(60) }};</script>
-<script src="{{ url_for('static', filename='js/study_shelf.js') }}?v=20261201"></script>
+<script src="{{ url_for('static', filename='js/study_shelf.js') }}?v=20261205"></script>
 {% endblock %}

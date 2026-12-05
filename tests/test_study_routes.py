@@ -367,6 +367,43 @@ class StudyRoutesTest(unittest.TestCase):
             resp = client.get(f"/study/read/{book_id}")
             self.assertEqual(resp.status_code, 404)
 
+    def test_study_modal_overlay_overrides_global_opacity_and_toggles_visibility(self):
+        import re
+
+        client, _ = self._login_client()
+        hall_resp = client.get("/study")
+        self.assertEqual(hall_resp.status_code, 200)
+        hall_html = hall_resp.get_data(as_text=True)
+
+        style_pos = hall_html.find("/static/css/style.css")
+        study_css_pos = hall_html.find("/static/css/study.css")
+        self.assertGreater(style_pos, -1)
+        self.assertGreater(study_css_pos, style_pos, "study.css 应在 style.css 之后加载")
+        self.assertIn('class="study-page"', hall_html)
+        self.assertIn('id="uploadModal"', hall_html)
+        self.assertIn('id="editBookModal"', hall_html)
+
+        repo_root = Path(__file__).resolve().parents[1]
+        study_css = (repo_root / "static" / "css" / "study.css").read_text(encoding="utf-8")
+        modal_rule = re.search(r"\.study-page\s+\.modal-overlay\s*\{([^}]*)\}", study_css)
+        self.assertIsNotNone(modal_rule, "study.css 应定义 .study-page .modal-overlay 规则")
+        modal_body = modal_rule.group(1)
+        self.assertRegex(modal_body, r"display\s*:\s*grid\b", "书房弹窗遮罩必须显式覆写 display: grid")
+        self.assertRegex(modal_body, r"opacity\s*:\s*1\b", "书房弹窗遮罩必须显式覆写 opacity: 1")
+        self.assertIn(".modal-overlay[hidden]", study_css)
+
+        shelf_js = (repo_root / "static" / "js" / "study_shelf.js").read_text(encoding="utf-8")
+        for fn_name in ("openUploadModal", "openEditModal"):
+            m = re.search(rf"function\s+{fn_name}\b[\s\S]*?\n  \}}", shelf_js)
+            self.assertIsNotNone(m, f"缺少 {fn_name}")
+            self.assertIn("modal.hidden = false;", m.group(0))
+            self.assertIn('modal.classList.add("is-visible");', m.group(0))
+        for fn_name in ("closeUploadModal", "closeEditModal"):
+            m = re.search(rf"function\s+{fn_name}\b[\s\S]*?\n  \}}", shelf_js)
+            self.assertIsNotNone(m, f"缺少 {fn_name}")
+            self.assertIn("modal.hidden = true;", m.group(0))
+            self.assertIn('modal.classList.remove("is-visible");', m.group(0))
+
 
 if __name__ == "__main__":
     unittest.main()

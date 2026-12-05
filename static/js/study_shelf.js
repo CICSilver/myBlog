@@ -51,6 +51,28 @@
     return node;
   }
 
+  function extractApiErrorMessage(resp, payload, fallback) {
+    if (payload && typeof payload.message === "string" && payload.message.trim()) {
+      return payload.message.trim();
+    }
+    if (resp && resp.status === 401) {
+      return "管理员登录已失效，请刷新页面后重新登录";
+    }
+    if (resp && resp.status === 403) {
+      return "请求被拒绝，请刷新页面或重新登录后重试";
+    }
+    if (resp && resp.status === 413) {
+      return "文件超过服务器允许的上传大小";
+    }
+    if (resp && (resp.status === 502 || resp.status === 504)) {
+      return "服务器处理超时或暂时不可用，请稍后重试";
+    }
+    if (resp && resp.status >= 400) {
+      return `${fallback}（HTTP ${resp.status}）`;
+    }
+    return fallback;
+  }
+
   function showToast(message) {
     const toast = document.getElementById("studyToast");
     if (!toast) return;
@@ -650,19 +672,21 @@
 
     const heatMeta = rawHeat && !Array.isArray(rawHeat) ? rawHeat : {};
     const summaryData = dashboardState.summary || {};
+    const rawWeekSeconds =
+      typeof heatMeta.week_seconds === "number"
+        ? heatMeta.week_seconds
+        : typeof summaryData.week_reading_seconds === "number"
+        ? summaryData.week_reading_seconds
+        : typeof summaryData.week_seconds === "number"
+        ? summaryData.week_seconds
+        : computedWeekSec;
     const weekLabel =
-      heatMeta.week_label ||
-      summaryData.week_reading_label ||
-      summaryData.week_label ||
-      formatDurationLabel(
-        typeof heatMeta.week_seconds === "number"
-          ? heatMeta.week_seconds
-          : typeof summaryData.week_reading_seconds === "number"
-          ? summaryData.week_reading_seconds
-          : typeof summaryData.week_seconds === "number"
-          ? summaryData.week_seconds
-          : computedWeekSec
-      );
+      rawWeekSeconds > 0
+        ? heatMeta.week_label ||
+          summaryData.week_reading_label ||
+          summaryData.week_label ||
+          formatDurationLabel(rawWeekSeconds)
+        : "0m";
     const streakDays =
       typeof heatMeta.streak_days === "number"
         ? heatMeta.streak_days
@@ -840,6 +864,7 @@
     selectUploadTone("tone-pine");
 
     modal.hidden = false;
+    modal.classList.add("is-visible");
     if (preselectedFile) {
       applyPickedFile(preselectedFile);
     }
@@ -848,7 +873,10 @@
   function closeUploadModal() {
     if (isUploading) return;
     const modal = document.getElementById("uploadModal");
-    if (modal) modal.hidden = true;
+    if (modal) {
+      modal.classList.remove("is-visible");
+      modal.hidden = true;
+    }
   }
 
   async function handleUploadSubmit(event) {
@@ -894,7 +922,7 @@
       });
       const payload = await resp.json().catch(() => ({}));
       if (!resp.ok || payload.status !== "success") {
-        throw new Error(payload.message || "藏书入架失败，请检查 EPUB 文件是否完整");
+        throw new Error(extractApiErrorMessage(resp, payload, "藏书入架失败，请检查 EPUB 文件是否完整"));
       }
 
       if (payload.dashboard) {
@@ -978,6 +1006,7 @@
     setEditStatus("");
     resetDeleteConfirm();
     modal.hidden = false;
+    modal.classList.add("is-visible");
     if (titleInput) titleInput.focus();
   }
 
@@ -986,7 +1015,10 @@
     resetDeleteConfirm();
     editingBookId = null;
     const modal = document.getElementById("editBookModal");
-    if (modal) modal.hidden = true;
+    if (modal) {
+      modal.classList.remove("is-visible");
+      modal.hidden = true;
+    }
   }
 
   async function handleEditSubmit(event) {
@@ -1027,7 +1059,7 @@
       });
       const payload = await resp.json().catch(() => ({}));
       if (!resp.ok || payload.status !== "success") {
-        throw new Error(payload.message || "保存修润失败");
+        throw new Error(extractApiErrorMessage(resp, payload, "保存修润失败"));
       }
 
       if (payload.dashboard) {
@@ -1080,7 +1112,7 @@
       });
       const payload = await resp.json().catch(() => ({}));
       if (!resp.ok || payload.status !== "success") {
-        throw new Error(payload.message || "移出书架失败");
+        throw new Error(extractApiErrorMessage(resp, payload, "移出书架失败"));
       }
 
       if (payload.dashboard) {
