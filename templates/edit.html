@@ -3,6 +3,15 @@
 {% block title %}{{ "编辑归档" if blog else "写新文章" }} | {{ site_name }}{% endblock %}
 {% block body_class %}edit-page{% endblock %}
 
+{% block site_header %}
+  {% set site_cover_title_id = "writing-cover-title" %}
+  {% set site_cover_title_tag = "span" %}
+  {% set site_cover_section_title = "案头" %}
+  {% set site_cover_menu_id = "writing-admin-bookmark-menu" %}
+  {% set site_cover_note = "落墨成稿，封存待阅。" %}
+  {% include "_site_header.html" %}
+{% endblock %}
+
 {% block vendor_styles %}
 <link rel="stylesheet" href="{{ url_for('static', filename='vendor/editor.md/css/editormd.min.css') }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='vendor/editor.md/lib/codemirror/codemirror.min.css') }}">
@@ -11,6 +20,7 @@
 {% endblock %}
 
 {% block extra_head %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/writing.css') }}?v=20261130">
 <script src="{{ url_for('static', filename='vendor/editor.md/examples/js/jquery.min.js') }}"></script>
 <script src="{{ url_for('static', filename='vendor/editor.md/lib/marked.min.js') }}"></script>
 <script src="{{ url_for('static', filename='vendor/editor.md/lib/prettify.min.js') }}"></script>
@@ -26,172 +36,438 @@
 {% endblock %}
 
 {% block content %}
-<section class="writing-workspace">
+<section class="writing-workspace" id="writing-workspace">
   <form method="POST" action="{{ url_for('main.edit_blog') }}" class="editor-form writing-form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <input type="hidden" name="original-year" value="{{ blog.year if blog else '' }}">
     <input type="hidden" name="original-month" value="{{ blog.month if blog else '' }}">
     <input type="hidden" name="original-html-title" value="{{ blog.html_title if blog else '' }}">
 
+    <!-- 顶部总览：与日记 / 健身 / 诗斋保持一致的细底线编辑头 -->
     <div class="writing-topbar">
       <div class="writing-titleblock">
         <span class="section-label">Writing Desk</span>
-        <h1>{{ "编辑归档" if blog else "写新文章" }}</h1>
-        <p>{{ "正在修改已发布文章" if blog else "准备写入新的记录" }}</p>
+        <div class="writing-title-row">
+          <h1>{{ "编辑归档" if blog else "写新文章" }}</h1>
+          <a class="writing-back-link" href="{{ url_for('main.blog_manage') }}">← 返回管理</a>
+        </div>
+        <p>{{ "正在修订已入档文稿" if blog else "铺开一页新稿，落笔即见清样" }}</p>
       </div>
 
       <div class="writing-actions">
         <span id="save-status" class="save-status is-idle" aria-live="polite">未保存</span>
-        <a class="toolbar-button is-ghost" href="{{ url_for('main.blog_manage') }}">返回管理</a>
-        <button class="toolbar-button submit-button" id="save-button" type="submit">
-          {{ '更新归档' if blog else '保存归档' }}
+        <button class="seal-submit-button submit-button" id="save-button" type="submit" title="保存归档 (Ctrl+S)">
+          <span class="seal-glyph" aria-hidden="true">印</span>
+          <span>{{ '更新归档' if blog else '钤印归档' }}</span>
         </button>
       </div>
     </div>
 
-    <div class="writing-fields">
-      <label class="field-block field-title" for="title">
-        <span>博客标题</span>
-        <input
-          class="form-input"
-          type="text"
-          id="title"
-          name="title"
-          placeholder="给这篇文章一个正式标题"
-          value="{{ blog.title if blog else '' }}"
-          required
-          autocomplete="off"
-        >
-      </label>
-
-      <label class="field-block" for="html-title">
-        <span>HTML 标题</span>
-        <input
-          class="form-input"
-          type="text"
-          id="html-title"
-          name="html-title"
-          placeholder="留空则自动生成"
-          value="{{ blog.html_title if blog else '' }}"
-          autocomplete="off"
-        >
-      </label>
-
-      <label class="field-block category-container" for="category-input">
-        <span>分类</span>
-        <input
-          type="text"
-          id="category-input"
-          name="category"
-          class="form-input edit_category_input"
-          placeholder="选择或输入分类"
-          autocomplete="off"
-          value="{{ blog.category if blog else '' }}"
-          required
-        >
-        <ul id="category-dropdown" class="category-dropdown">
-          {% for category in categories %}
-            <li class="dropdown-item">{{ category.name }}</li>
-          {% endfor %}
-          <li class="dropdown-empty" hidden>没有匹配分类</li>
-        </ul>
-      </label>
-
-      <div class="field-block field-cover">
-        <span>封面图片</span>
-        <input
-          type="hidden"
-          id="cover-url"
-          name="cover-url"
-          value="{{ blog.cover_url if blog else '' }}"
-        >
-        <input
-          class="cover-file-input"
-          type="file"
-          id="cover-file"
-          name="cover-image"
-          accept="image/jpeg,image/png,image/webp"
-          hidden
-        >
-        <div class="cover-upload-row">
+    <!-- 案头稿纸主体 + 上沿索引纸签 -->
+    <div class="manuscript-desk">
+      <div class="manuscript-index-tabs" aria-label="稿纸视图与版式样张">
+        <div class="manuscript-tab-group" role="tablist" aria-label="写作视图切换">
           <button
-            class="cover-dropzone{% if blog and blog.cover_url %} has-cover{% endif %}"
+            class="manuscript-tab"
             type="button"
-            id="cover-dropzone"
-            aria-label="{{ '更换封面图片' if blog and blog.cover_url else '上传封面图片' }}"
-          >
-            <img
-              id="cover-preview-image"
-              class="cover-preview-image"
-              src="{{ blog.cover_url if blog and blog.cover_url else '' }}"
-              alt="封面预览"
-              {% if not blog or not blog.cover_url %}hidden{% endif %}
-            >
-            <span class="cover-plus" id="cover-plus" aria-hidden="true"{% if blog and blog.cover_url %} hidden{% endif %}></span>
-          </button>
+            role="tab"
+            id="mode-tab-write"
+            data-writing-mode="write"
+            aria-selected="false"
+            title="收起预览，专注撰稿"
+          >撰稿</button>
           <button
-            class="cover-remove-button"
-            id="cover-remove-button"
+            class="manuscript-tab is-active"
             type="button"
-            aria-label="移除封面图片"
-            {% if not blog or not blog.cover_url %}hidden{% endif %}
+            role="tab"
+            id="mode-tab-split"
+            data-writing-mode="split"
+            aria-selected="true"
+            title="左写右看，实时对校"
+          >对校</button>
+          <button
+            class="manuscript-tab"
+            type="button"
+            role="tab"
+            id="mode-tab-proof"
+            data-writing-mode="proof"
+            aria-selected="false"
+            title="按成稿文章排版全宽预演"
+          >清样</button>
+        </div>
+
+        <div class="manuscript-tab-group">
+          <button
+            class="manuscript-tab is-specimen-tab"
+            type="button"
+            id="specimen-toggle-btn"
+            aria-expanded="false"
+            aria-controls="writing-specimen-panel"
+            title="拉出本站 Markdown 成稿渲染样张，写作时随时对照并一键插入"
           >
-            ×
+            <span class="specimen-dot" aria-hidden="true"></span>
+            <span>版式样张</span>
           </button>
         </div>
-        <span id="cover-upload-status" class="cover-upload-status is-idle" aria-live="polite">
-          {{ '已设置封面' if blog and blog.cover_url else '未设置封面' }}
-        </span>
       </div>
-    </div>
 
-    <div class="editor-stage">
-      <div id="markdown-editor" class="editormd editor-surface">
-        <textarea id="markdown-content" name="content" style="display: none;"></textarea>
-      </div>
-      <div class="mobile-editor-shell" aria-label="移动端 Markdown 编辑器">
-        <div class="mobile-editor-toolbar" role="toolbar" aria-label="Markdown 工具栏">
-          <button class="mobile-editor-tool" type="button" data-mobile-editor-action="bold" aria-label="加粗" title="加粗">
-            <strong aria-hidden="true">B</strong>
-          </button>
-          <button class="mobile-editor-tool" type="button" data-mobile-editor-action="italic" aria-label="斜体" title="斜体">
-            <em aria-hidden="true">I</em>
-          </button>
-          <button class="mobile-editor-tool" type="button" data-mobile-editor-action="quote" aria-label="引用" title="引用">
-            <span aria-hidden="true">"</span>
-          </button>
-          <button class="mobile-editor-tool" type="button" data-mobile-editor-action="unordered-list" aria-label="无序列表" title="无序列表">
-            <span aria-hidden="true">•</span>
-          </button>
-          <button class="mobile-editor-tool" type="button" data-mobile-editor-action="heading-2" aria-label="二级标题" title="二级标题">
-            <span aria-hidden="true">H2</span>
-          </button>
-          <button class="mobile-editor-tool" type="button" data-mobile-editor-action="chinese-indent" aria-label="中文段首缩进" title="中文段首缩进">
-            <span aria-hidden="true">缩</span>
-          </button>
-          <button class="mobile-editor-tool" id="mobile-image-button" type="button" data-mobile-editor-action="image" aria-label="插入图片" title="插入图片">
-            <i class="fa fa-picture-o" aria-hidden="true"></i>
-          </button>
-          <span id="mobile-image-upload-status" class="mobile-image-upload-status" aria-live="polite" hidden></span>
+      <div class="manuscript-sheet">
+        <div class="manuscript-layout" id="manuscript-layout">
+          <div class="manuscript-main">
+            <!-- 稿纸抬头：左标题与活页签 + 右上角相片贴角封面 -->
+            <div class="writing-fields">
+              <div class="manuscript-head-left">
+                <label class="field-block field-title" for="title">
+                  <span>博客标题</span>
+                  <input
+                    class="form-input"
+                    type="text"
+                    id="title"
+                    name="title"
+                    placeholder="给这篇文章落一个正式标题……"
+                    value="{{ blog.title if blog else '' }}"
+                    required
+                    autocomplete="off"
+                  >
+                </label>
+
+                <div class="manuscript-meta-row">
+                  <label class="field-block category-container" for="category-input">
+                    <span>卷目</span>
+                    <input
+                      type="text"
+                      id="category-input"
+                      name="category"
+                      class="form-input edit_category_input"
+                      placeholder="选择或输入分类"
+                      autocomplete="off"
+                      value="{{ blog.category if blog else '' }}"
+                      required
+                    >
+                    <ul id="category-dropdown" class="category-dropdown">
+                      {% for category in categories %}
+                        <li class="dropdown-item">{{ category.name }}</li>
+                      {% endfor %}
+                      <li class="dropdown-empty" hidden>没有匹配分类</li>
+                    </ul>
+                  </label>
+
+                  <div class="slug-disclosure">
+                    <button
+                      type="button"
+                      class="slug-pill-trigger"
+                      id="slug-pill-trigger"
+                      aria-expanded="false"
+                      aria-controls="field-slug"
+                      title="点击自定义 HTML 标题路径（留空自动生成）"
+                    >
+                      <span class="slug-pill-tag">卷宗号</span>
+                      <span id="slug-preview-text">{{ blog.html_title if blog and blog.html_title else '自动生成' }}</span>
+                    </button>
+
+                    <label class="field-block field-slug" id="field-slug" for="html-title" hidden>
+                      <span>HTML 标题</span>
+                      <input
+                        class="form-input"
+                        type="text"
+                        id="html-title"
+                        name="html-title"
+                        placeholder="留空则自动生成"
+                        value="{{ blog.html_title if blog else '' }}"
+                        autocomplete="off"
+                      >
+                      <button type="button" class="slug-collapse-btn" id="slug-collapse-btn">收起</button>
+                    </label>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 右上角相片贴角封面位 -->
+              <div class="field-block field-cover">
+                <span>封面图片</span>
+                <input
+                  type="hidden"
+                  id="cover-url"
+                  name="cover-url"
+                  value="{{ blog.cover_url if blog else '' }}"
+                >
+                <input
+                  class="cover-file-input"
+                  type="file"
+                  id="cover-file"
+                  name="cover-image"
+                  accept="image/jpeg,image/png,image/webp"
+                  hidden
+                >
+                <div class="cover-photo-mount">
+                  <span class="photo-corner is-tl" aria-hidden="true"></span>
+                  <span class="photo-corner is-tr" aria-hidden="true"></span>
+                  <span class="photo-corner is-bl" aria-hidden="true"></span>
+                  <span class="photo-corner is-br" aria-hidden="true"></span>
+                  <div class="cover-upload-row">
+                    <button
+                      class="cover-dropzone{% if blog and blog.cover_url %} has-cover{% endif %}"
+                      type="button"
+                      id="cover-dropzone"
+                      aria-label="{{ '更换封面图片' if blog and blog.cover_url else '上传封面图片' }}"
+                    >
+                      <img
+                        id="cover-preview-image"
+                        class="cover-preview-image"
+                        src="{{ blog.cover_url if blog and blog.cover_url else '' }}"
+                        alt="封面预览"
+                        {% if not blog or not blog.cover_url %}hidden{% endif %}
+                      >
+                      <span class="cover-plus" id="cover-plus" aria-hidden="true"{% if blog and blog.cover_url %} hidden{% endif %}></span>
+                      <span class="cover-empty-caption" aria-hidden="true">别入封面</span>
+                    </button>
+                    <button
+                      class="cover-remove-button"
+                      id="cover-remove-button"
+                      type="button"
+                      aria-label="移除封面图片"
+                      title="取下封面"
+                      {% if not blog or not blog.cover_url %}hidden{% endif %}
+                    >
+                      ×
+                    </button>
+                  </div>
+                </div>
+                <span id="cover-upload-status" class="cover-upload-status is-idle" aria-live="polite">
+                  {{ '已设置封面' if blog and blog.cover_url else '未设置封面' }}
+                </span>
+              </div>
+            </div>
+
+            <!-- 编辑器与清样主舞台 -->
+            <div class="editor-stage">
+              <div id="markdown-editor" class="editormd editor-surface">
+                <textarea id="markdown-content" name="content" style="display: none;"></textarea>
+              </div>
+              <div class="mobile-editor-shell" aria-label="移动端 Markdown 编辑器">
+                <div class="mobile-editor-toolbar" role="toolbar" aria-label="Markdown 工具栏">
+                  <button class="mobile-editor-tool" type="button" data-mobile-editor-action="bold" aria-label="加粗" title="加粗">
+                    <strong aria-hidden="true">B</strong>
+                  </button>
+                  <button class="mobile-editor-tool" type="button" data-mobile-editor-action="italic" aria-label="斜体" title="斜体">
+                    <em aria-hidden="true">I</em>
+                  </button>
+                  <button class="mobile-editor-tool" type="button" data-mobile-editor-action="quote" aria-label="引用" title="引用">
+                    <span aria-hidden="true">"</span>
+                  </button>
+                  <button class="mobile-editor-tool" type="button" data-mobile-editor-action="unordered-list" aria-label="无序列表" title="无序列表">
+                    <span aria-hidden="true">•</span>
+                  </button>
+                  <button class="mobile-editor-tool" type="button" data-mobile-editor-action="heading-2" aria-label="二级标题" title="二级标题">
+                    <span aria-hidden="true">H2</span>
+                  </button>
+                  <button class="mobile-editor-tool" type="button" data-mobile-editor-action="chinese-indent" aria-label="中文段首缩进" title="中文段首缩进">
+                    <span aria-hidden="true">缩</span>
+                  </button>
+                  <button class="mobile-editor-tool" id="mobile-image-button" type="button" data-mobile-editor-action="image" aria-label="插入图片" title="插入图片">
+                    <i class="fa fa-picture-o" aria-hidden="true"></i>
+                  </button>
+                  <span id="mobile-image-upload-status" class="mobile-image-upload-status" aria-live="polite" hidden></span>
+                </div>
+                <input id="mobile-article-image-file" type="file" name="article-image" accept="image/*" hidden>
+                <textarea
+                  id="mobile-markdown-editor"
+                  class="mobile-markdown-editor"
+                  aria-label="Markdown 内容"
+                  spellcheck="false"
+                  autocapitalize="off"
+                  autocomplete="off"
+                ></textarea>
+              </div>
+
+              <!-- 全宽「清样」成稿预演（与 blog_detail.html 排版保持一致） -->
+              <section class="writing-proof-sheet" id="writing-proof-sheet" aria-label="成稿清样预演" hidden>
+                <div class="writing-proof-inner">
+                  <header class="writing-proof-lead">
+                    <p class="section-label">Archive Entry · 成稿清样</p>
+                    <h2 id="proof-title">未命名文稿</h2>
+                    <div class="writing-proof-meta">
+                      <span id="proof-date">{{ blog.date if blog and blog.date else '发布日期自动记录' }}</span>
+                      <span id="proof-category">{{ blog.category if blog and blog.category else '未选择卷目' }}</span>
+                    </div>
+                  </header>
+                  <figure class="writing-proof-cover" id="proof-cover-figure" hidden>
+                    <img id="proof-cover-img" src="" alt="封面清样预览">
+                  </figure>
+                  <article class="writing-proof-body markdown-body" id="writing-proof-body"></article>
+                </div>
+              </section>
+            </div>
+
+            <!-- 稿纸版心底栏 -->
+            <div class="editor-footer writing-footer">
+              <div class="writing-metrics">
+                <span id="content-counter">0 字 / 0 字符</span>
+                <span id="reading-time-counter">约 1 分钟阅读</span>
+                <span>单回车直接换行</span>
+              </div>
+              <p class="editor-note">卷宗号留空时按标题自动生成；重名自动追加编号。</p>
+            </div>
+          </div>
+
+          <!-- 右侧「版式样张」活页对照卡：展示本站真实渲染效果并支持一键插入光标处 -->
+          <aside
+            class="writing-specimen-panel"
+            id="writing-specimen-panel"
+            aria-label="本站 Markdown 版式样张"
+            hidden
+          >
+            <div class="specimen-head">
+              <div>
+                <p class="section-label">Type Specimen</p>
+                <h2>版式样张</h2>
+                <p>下方均为本站成稿真实渲染效果，轻点任意一条即可将语法插到当前光标处。</p>
+              </div>
+              <button type="button" class="specimen-close-btn" id="specimen-close-btn" aria-label="收起版式样张">收起</button>
+            </div>
+
+            <div class="specimen-notice">
+              <strong>与技术文档的区别：</strong>本站启用单回车直接换行（无需行尾加空格）；标题使用衬线体，分割线为暖金渐变细线；段首输入两个全角空格后，回车会自动续接缩进。
+            </div>
+
+            <div class="specimen-list" id="specimen-list">
+              <button type="button" class="specimen-card" data-specimen-name="中文段首缩进" data-specimen-action="chinese-indent">
+                <div class="specimen-card-top">
+                  <span class="specimen-card-name">中文段首空两格</span>
+                  <span class="specimen-card-insert">插入</span>
+                </div>
+                <div class="specimen-preview markdown-body">
+                  <p>　　午后雨丝转密，石阶上落了一层未干的银杏叶，回车后下一段会自动续接缩进。</p>
+                </div>
+                <code class="specimen-syntax">　　正文段落（两个全角空格）</code>
+              </button>
+
+              <button type="button" class="specimen-card" data-specimen-name="章节标题" data-specimen-snippet="&#10;## 章节标题&#10;&#10;">
+                <div class="specimen-card-top">
+                  <span class="specimen-card-name">章节标题（衬线 + 底线）</span>
+                  <span class="specimen-card-insert">插入</span>
+                </div>
+                <div class="specimen-preview markdown-body">
+                  <h2>廊下吃茶</h2>
+                  <h3>雨后拾阶</h3>
+                </div>
+                <code class="specimen-syntax">## 章节标题&#10;### 小节标题</code>
+              </button>
+
+              <button type="button" class="specimen-card" data-specimen-name="卷中引文" data-specimen-snippet="&#10;&gt; 世事多如过檐雨，坐久了，反倒只剩茶温与纸香。&#10;&#10;">
+                <div class="specimen-card-top">
+                  <span class="specimen-card-name">卷中引文 / 摘句</span>
+                  <span class="specimen-card-insert">插入</span>
+                </div>
+                <div class="specimen-preview markdown-body">
+                  <blockquote><p>世事多如过檐雨，坐久了，反倒只剩茶温与纸香。</p></blockquote>
+                </div>
+                <code class="specimen-syntax">&gt; 引文内容</code>
+              </button>
+
+              <button type="button" class="specimen-card" data-specimen-name="暖金渐变分割线" data-specimen-snippet="&#10;---&#10;&#10;">
+                <div class="specimen-card-top">
+                  <span class="specimen-card-name">暖金渐变分割线</span>
+                  <span class="specimen-card-insert">插入</span>
+                </div>
+                <div class="specimen-preview markdown-body">
+                  <hr>
+                </div>
+                <code class="specimen-syntax">---</code>
+              </button>
+
+              <button type="button" class="specimen-card" data-specimen-name="着重与斜体" data-specimen-snippet="**着重字句** 与 *斜体注记*">
+                <div class="specimen-card-top">
+                  <span class="specimen-card-name">着重与斜体</span>
+                  <span class="specimen-card-insert">插入</span>
+                </div>
+                <div class="specimen-preview markdown-body">
+                  <p>有些字句<strong>不必急着修饰</strong>，留着<em>当时的潮气</em>便好。</p>
+                </div>
+                <code class="specimen-syntax">**着重字句**  /  *斜体注记*</code>
+              </button>
+
+              <button type="button" class="specimen-card" data-specimen-name="条目清单" data-specimen-snippet="&#10;- 第一条记录&#10;- 第二条记录&#10;">
+                <div class="specimen-card-top">
+                  <span class="specimen-card-name">条目清单</span>
+                  <span class="specimen-card-insert">插入</span>
+                </div>
+                <div class="specimen-preview markdown-body">
+                  <ul>
+                    <li>石桥边起了一层薄雾</li>
+                    <li>寺后老梅已结出花苞</li>
+                  </ul>
+                </div>
+                <code class="specimen-syntax">- 条目一&#10;- 条目二</code>
+              </button>
+
+              <button type="button" class="specimen-card" data-specimen-name="行内标记" data-specimen-snippet="`行内标记`">
+                <div class="specimen-card-top">
+                  <span class="specimen-card-name">行内标记（暖陶底色）</span>
+                  <span class="specimen-card-insert">插入</span>
+                </div>
+                <div class="specimen-preview markdown-body">
+                  <p>用 <code>行内标记</code> 标出关键词、书名或短命令。</p>
+                </div>
+                <code class="specimen-syntax">`行内标记`</code>
+              </button>
+
+              <button type="button" class="specimen-card" data-specimen-name="深木代码块" data-specimen-snippet="&#10;```text&#10;在此写入多行摘录或代码&#10;```&#10;">
+                <div class="specimen-card-top">
+                  <span class="specimen-card-name">深木代码块</span>
+                  <span class="specimen-card-insert">插入</span>
+                </div>
+                <div class="specimen-preview markdown-body">
+                  <pre><code>// 深木底暖白字，保留原样缩进
+console.log('旧游成文');</code></pre>
+                </div>
+                <code class="specimen-syntax">```python&#10;代码内容&#10;```</code>
+              </button>
+
+              <button type="button" class="specimen-card" data-specimen-name="暖色表格" data-specimen-snippet="&#10;| 时令 | 所见 |&#10;| --- | --- |&#10;| 谷雨 | 新茶初沏 |&#10;| 立冬 | 檐下听雨 |&#10;">
+                <div class="specimen-card-top">
+                  <span class="specimen-card-name">暖色表格</span>
+                  <span class="specimen-card-insert">插入</span>
+                </div>
+                <div class="specimen-preview markdown-body">
+                  <table>
+                    <thead><tr><th>时令</th><th>所见</th></tr></thead>
+                    <tbody>
+                      <tr><td>谷雨</td><td>新茶初沏</td></tr>
+                      <tr><td>立冬</td><td>檐下听雨</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+                <code class="specimen-syntax">| 栏一 | 栏二 |&#10;| --- | --- |&#10;| 内容 | 内容 |</code>
+              </button>
+
+              <button type="button" class="specimen-card" data-specimen-name="超链接" data-specimen-snippet="[链接文字](https://)">
+                <div class="specimen-card-top">
+                  <span class="specimen-card-name">超链接</span>
+                  <span class="specimen-card-insert">插入</span>
+                </div>
+                <div class="specimen-preview markdown-body">
+                  <p>参考 <a href="#specimen-demo" tabindex="-1">相关旧文或出处链接</a>。</p>
+                </div>
+                <code class="specimen-syntax">[链接文字](https://...)</code>
+              </button>
+
+              <button type="button" class="specimen-card" data-specimen-name="文中插图" data-specimen-snippet="&#10;![图片说明](/media/articles/示例.jpg)&#10;">
+                <div class="specimen-card-top">
+                  <span class="specimen-card-name">文中插图（居中带框，可点放大）</span>
+                  <span class="specimen-card-insert">插入</span>
+                </div>
+                <div class="specimen-preview markdown-body">
+                  <p style="margin:0;color:var(--ink-soft);font-size:0.8rem;">成稿时居中圆角展示，方括号内文字会作为放大查看时的图注。</p>
+                </div>
+                <code class="specimen-syntax">![图片说明](图片地址)</code>
+              </button>
+            </div>
+
+            <div class="specimen-feedback" id="specimen-feedback" role="status" aria-live="polite"></div>
+          </aside>
         </div>
-        <input id="mobile-article-image-file" type="file" name="article-image" accept="image/*" hidden>
-        <textarea
-          id="mobile-markdown-editor"
-          class="mobile-markdown-editor"
-          aria-label="Markdown 内容"
-          spellcheck="false"
-          autocapitalize="off"
-          autocomplete="off"
-        ></textarea>
       </div>
-    </div>
-
-    <div class="editor-footer writing-footer">
-      <div class="writing-metrics">
-        <span id="content-counter">0 字 / 0 字符</span>
-        <span>Markdown</span>
-      </div>
-      <p class="editor-note">HTML 标题可手动填写；留空时会根据博客标题生成，重复时自动追加编号。</p>
     </div>
   </form>
 </section>
@@ -213,10 +489,13 @@
 {% block extra_scripts %}
 <script>
   const modal = new Modal();
+  const writingWorkspace = document.getElementById('writing-workspace');
+  const manuscriptLayout = document.getElementById('manuscript-layout');
   const writingForm = document.querySelector('.editor-form');
   const saveStatus = document.getElementById('save-status');
   const saveButton = document.getElementById('save-button');
   const contentCounter = document.getElementById('content-counter');
+  const readingTimeCounter = document.getElementById('reading-time-counter');
   const coverUrlInput = document.getElementById('cover-url');
   const coverFileInput = document.getElementById('cover-file');
   const coverDropzone = document.getElementById('cover-dropzone');
@@ -230,6 +509,21 @@
   const mobileImageButton = document.getElementById('mobile-image-button');
   const mobileImageFileInput = document.getElementById('mobile-article-image-file');
   const mobileImageUploadStatus = document.getElementById('mobile-image-upload-status');
+  const writingModeTabs = Array.from(document.querySelectorAll('[data-writing-mode]'));
+  const proofSheet = document.getElementById('writing-proof-sheet');
+  const proofTitle = document.getElementById('proof-title');
+  const proofCategory = document.getElementById('proof-category');
+  const proofCoverFigure = document.getElementById('proof-cover-figure');
+  const proofCoverImg = document.getElementById('proof-cover-img');
+  const proofBody = document.getElementById('writing-proof-body');
+  const specimenToggleBtn = document.getElementById('specimen-toggle-btn');
+  const specimenPanel = document.getElementById('writing-specimen-panel');
+  const specimenCloseBtn = document.getElementById('specimen-close-btn');
+  const specimenFeedback = document.getElementById('specimen-feedback');
+  const slugPillTrigger = document.getElementById('slug-pill-trigger');
+  const slugPreviewText = document.getElementById('slug-preview-text');
+  const fieldSlug = document.getElementById('field-slug');
+  const slugCollapseBtn = document.getElementById('slug-collapse-btn');
   const defaultSaveAction = "{{ 'update' if blog else 'insert' }}";
   const CHINESE_PARAGRAPH_INDENT = '\u3000\u3000';
   const HIDDEN_EDITOR_TOOLBAR_ICONS = new Set([
@@ -239,26 +533,44 @@
     'search',
     'help',
     'info',
+    'ucwords',
+    'uppercase',
+    'lowercase',
+    'html-entities',
+    'pagebreak',
+    'watch',
+    'unwatch',
+    'clear',
+    'datetime',
+    'h4',
+    'h5',
+    'h6',
+    'del',
+    'reference-link',
+    'preformatted-text',
+    'fullscreen',
   ]);
   let isSubmitting = false;
   let isCoverUploading = false;
   let isArticleImageUploading = false;
   let articleImageSelectionStart = 0;
   let articleImageStatusTimer = null;
+  let specimenFeedbackTimer = null;
+  let currentWritingMode = 'split';
   let editorChangeBound = false;
   let mobileEditorBound = false;
 
   function calculateEditorHeight() {
     const editorNode = document.getElementById('markdown-editor');
     if (!editorNode) {
-      return window.matchMedia('(max-width: 767px)').matches ? 440 : 640;
+      return window.matchMedia('(max-width: 767px)').matches ? 440 : 620;
     }
 
     const top = editorNode.getBoundingClientRect().top;
-    const bottomGap = window.matchMedia('(max-width: 767px)').matches ? 136 : 112;
+    const bottomGap = window.matchMedia('(max-width: 767px)').matches ? 136 : 118;
     const available = window.innerHeight - top - bottomGap;
-    const minHeight = window.matchMedia('(max-width: 767px)').matches ? 420 : 560;
-    const maxHeight = window.matchMedia('(max-width: 767px)').matches ? 680 : 860;
+    const minHeight = window.matchMedia('(max-width: 767px)').matches ? 420 : 540;
+    const maxHeight = window.matchMedia('(max-width: 767px)').matches ? 680 : 840;
 
     return Math.max(minHeight, Math.min(maxHeight, available));
   }
@@ -309,6 +621,7 @@
       editor = this;
       bindEditorEvents(this);
       initializeMobileNativeEditor(this);
+      applyWritingMode(isMobileNativeEditorActive() ? 'write' : currentWritingMode);
       updateCounter();
       resizeEditor(this);
     },
@@ -317,6 +630,9 @@
   function setSaveStatus(text, state) {
     saveStatus.textContent = text;
     saveStatus.className = `save-status is-${state}`;
+    if (saveButton) {
+      saveButton.classList.toggle('is-dirty', state === 'dirty');
+    }
   }
 
   function updateSaveButtonState() {
@@ -325,7 +641,7 @@
 
   function markDirty() {
     if (!isSubmitting) {
-      setSaveStatus('有未保存修改', 'dirty');
+      setSaveStatus('墨未干 · 有未保存修改', 'dirty');
     }
   }
 
@@ -368,6 +684,179 @@
     const markdown = getEditorMarkdown();
     const compactLength = markdown.replace(/\s/g, '').length;
     contentCounter.textContent = `${compactLength} 字 / ${markdown.length} 字符`;
+    if (readingTimeCounter) {
+      const minutes = Math.max(1, Math.ceil(compactLength / 380));
+      readingTimeCounter.textContent = `约 ${minutes} 分钟阅读`;
+    }
+  }
+
+  function renderProofSheet() {
+    if (!proofSheet || !proofBody) {
+      return;
+    }
+
+    const titleInput = document.getElementById('title');
+    const categoryInput = document.getElementById('category-input');
+    const markdown = getEditorMarkdown();
+
+    if (proofTitle) {
+      proofTitle.textContent = (titleInput && titleInput.value.trim()) || '未命名文稿';
+    }
+
+    if (proofCategory) {
+      proofCategory.textContent = (categoryInput && categoryInput.value.trim()) || '未选择卷目';
+    }
+
+    const coverUrl = coverUrlInput ? coverUrlInput.value.trim() : '';
+    if (proofCoverFigure && proofCoverImg) {
+      proofCoverFigure.hidden = !coverUrl;
+      proofCoverImg.src = coverUrl || '';
+    }
+
+    if (!markdown.trim()) {
+      proofBody.innerHTML = '<p class="writing-proof-empty">正文尚未落笔，回到「撰稿」或「对校」写下几行即可查看成稿清样。</p>';
+      return;
+    }
+
+    if (window.marked) {
+      if (typeof marked.setOptions === 'function') {
+        marked.setOptions({ breaks: true });
+      }
+      if (typeof marked.parse === 'function') {
+        proofBody.innerHTML = marked.parse(markdown);
+      } else if (typeof marked === 'function') {
+        proofBody.innerHTML = marked(markdown);
+      } else {
+        proofBody.textContent = markdown;
+      }
+    } else {
+      proofBody.textContent = markdown;
+    }
+  }
+
+  function updateWritingModeTabsVisibility() {
+    const splitTab = document.getElementById('mode-tab-split');
+    if (splitTab) {
+      splitTab.hidden = isMobileNativeEditorActive();
+    }
+  }
+
+  function applyWritingMode(mode) {
+    const normalizedMode = (isMobileNativeEditorActive() && mode === 'split') ? 'write' : mode;
+    currentWritingMode = normalizedMode;
+
+    writingModeTabs.forEach((tab) => {
+      const active = tab.dataset.writingMode === normalizedMode;
+      tab.classList.toggle('is-active', active);
+      tab.setAttribute('aria-selected', active ? 'true' : 'false');
+    });
+
+    const isProof = normalizedMode === 'proof';
+    if (editorStage) {
+      editorStage.classList.toggle('is-proof-mode', isProof);
+    }
+
+    if (proofSheet) {
+      proofSheet.hidden = !isProof;
+    }
+
+    if (isProof) {
+      renderProofSheet();
+      return;
+    }
+
+    if (!isMobileNativeEditorActive() && editor && editor.cm) {
+      if (normalizedMode === 'write' && typeof editor.unwatch === 'function') {
+        editor.unwatch();
+      } else if (normalizedMode === 'split' && typeof editor.watch === 'function') {
+        editor.watch();
+      }
+
+      window.setTimeout(function () {
+        if (editor && typeof editor.resize === 'function') {
+          editor.resize('100%', calculateEditorHeight());
+        }
+        if (editor && editor.cm && typeof editor.cm.refresh === 'function') {
+          editor.cm.refresh();
+        }
+      }, 30);
+    }
+  }
+
+  function setSpecimenPanelOpen(open) {
+    if (!specimenPanel || !specimenToggleBtn || !manuscriptLayout) {
+      return;
+    }
+
+    specimenPanel.hidden = !open;
+    specimenToggleBtn.classList.toggle('is-active', open);
+    specimenToggleBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    manuscriptLayout.classList.toggle('has-specimen', open);
+    if (writingWorkspace) {
+      writingWorkspace.classList.toggle('has-specimen', open);
+    }
+
+    window.setTimeout(function () {
+      if (!isMobileNativeEditorActive() && editor && typeof editor.resize === 'function' && currentWritingMode !== 'proof') {
+        editor.resize('100%', calculateEditorHeight());
+      }
+      if (editor && editor.cm && typeof editor.cm.refresh === 'function') {
+        editor.cm.refresh();
+      }
+    }, 40);
+  }
+
+  function showSpecimenFeedback(message) {
+    if (!specimenFeedback) {
+      return;
+    }
+
+    window.clearTimeout(specimenFeedbackTimer);
+    specimenFeedback.textContent = message;
+    specimenFeedbackTimer = window.setTimeout(function () {
+      specimenFeedback.textContent = '';
+    }, 2600);
+  }
+
+  function insertSpecimenIntoEditor(snippet, actionName, displayName) {
+    if (currentWritingMode === 'proof') {
+      applyWritingMode(isMobileNativeEditorActive() ? 'write' : 'split');
+    }
+
+    if (actionName === 'chinese-indent') {
+      if (isMobileNativeEditorActive()) {
+        applyMobileLinePrefix('chinese-indent');
+      } else if (editor && editor.cm) {
+        insertChineseParagraphIndent(editor.cm);
+      }
+      showSpecimenFeedback(`已插入「${displayName}」`);
+      return;
+    }
+
+    if (!snippet) {
+      return;
+    }
+
+    if (isMobileNativeEditorActive() && mobileMarkdownEditor) {
+      const value = mobileMarkdownEditor.value;
+      const start = mobileMarkdownEditor.selectionStart || 0;
+      const end = mobileMarkdownEditor.selectionEnd || start;
+      mobileMarkdownEditor.value = value.slice(0, start) + snippet + value.slice(end);
+      const caret = start + snippet.length;
+      finishMobileNativeEdit(caret, caret);
+      showSpecimenFeedback(`已将「${displayName}」插入光标处`);
+      return;
+    }
+
+    if (editor && editor.cm) {
+      const cm = editor.cm;
+      cm.replaceSelection(snippet, 'end');
+      syncEditorContent();
+      markDirty();
+      updateCounter();
+      cm.focus();
+      showSpecimenFeedback(`已将「${displayName}」插入光标处`);
+    }
   }
 
   function setCoverStatus(text, state) {
@@ -399,6 +888,10 @@
 
     if (coverRemoveButton) {
       coverRemoveButton.hidden = !hasCover;
+    }
+
+    if (currentWritingMode === 'proof') {
+      renderProofSheet();
     }
   }
 
@@ -473,7 +966,7 @@
   }
 
   function resizeEditor(editorInstance = editor) {
-    if (isMobileNativeEditorActive()) {
+    if (isMobileNativeEditorActive() || currentWritingMode === 'proof') {
       return;
     }
 
@@ -774,6 +1267,11 @@
     if (useNativeEditor && !wasNativeEditor) {
       syncMobileNativeEditorFromCodeMirror(editorInstance);
     }
+
+    updateWritingModeTabsVisibility();
+    if (useNativeEditor && currentWritingMode === 'split') {
+      applyWritingMode('write');
+    }
   }
 
   function bindMobileNativeEditorEvents() {
@@ -967,7 +1465,7 @@
 
     isSubmitting = true;
     updateSaveButtonState();
-    setSaveStatus('保存中...', 'saving');
+    setSaveStatus('钤印归档中...', 'saving');
     syncEditorContent();
 
     const formData = new FormData(writingForm);
@@ -989,7 +1487,7 @@
       const data = await response.json();
 
       if (data.status === 'success') {
-        setSaveStatus('已保存', 'saved');
+        setSaveStatus('已钤印入档', 'saved');
         window.location.href = '/';
       } else {
         isSubmitting = false;
@@ -1014,6 +1512,15 @@
   writingForm.addEventListener('submit', function (event) {
     event.preventDefault();
     handleBlogSubmit(defaultSaveAction);
+  });
+
+  document.addEventListener('keydown', function (event) {
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+      event.preventDefault();
+      if (writingForm.reportValidity()) {
+        handleBlogSubmit(defaultSaveAction);
+      }
+    }
   });
 
   document.addEventListener('DOMContentLoaded', function () {
@@ -1105,6 +1612,9 @@
       filterCategories();
       showDropdown();
       markDirty();
+      if (currentWritingMode === 'proof') {
+        renderProofSheet();
+      }
     });
 
     input.addEventListener('keydown', function (event) {
@@ -1121,6 +1631,9 @@
         hideDropdown();
         input.blur();
         markDirty();
+        if (currentWritingMode === 'proof') {
+          renderProofSheet();
+        }
       });
     });
 
@@ -1135,17 +1648,85 @@
     const htmlTitleInput = document.getElementById('html-title');
     const titleInput = document.getElementById('title');
 
+    function syncSlugPreview() {
+      if (!slugPreviewText || !htmlTitleInput) {
+        return;
+      }
+      const value = htmlTitleInput.value.trim();
+      slugPreviewText.textContent = value || '自动生成';
+    }
+
+    function setSlugExpanded(expanded) {
+      if (!slugPillTrigger || !fieldSlug) {
+        return;
+      }
+      slugPillTrigger.hidden = expanded;
+      slugPillTrigger.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+      fieldSlug.hidden = !expanded;
+      if (expanded && htmlTitleInput) {
+        htmlTitleInput.focus();
+      }
+    }
+
+    if (slugPillTrigger) {
+      slugPillTrigger.addEventListener('click', function () {
+        setSlugExpanded(true);
+      });
+    }
+
+    if (slugCollapseBtn) {
+      slugCollapseBtn.addEventListener('click', function () {
+        syncSlugPreview();
+        setSlugExpanded(false);
+      });
+    }
+
     htmlTitleInput.addEventListener('input', function () {
       this.value = this.value.replace(/\s+/g, '_');
+      syncSlugPreview();
       markDirty();
     });
 
     titleInput.addEventListener('input', function () {
       markDirty();
+      if (currentWritingMode === 'proof') {
+        renderProofSheet();
+      }
     });
+
+    syncSlugPreview();
   });
 
   document.addEventListener('DOMContentLoaded', function () {
+    writingModeTabs.forEach((tab) => {
+      tab.addEventListener('click', function () {
+        applyWritingMode(tab.dataset.writingMode);
+      });
+    });
+
+    if (specimenToggleBtn) {
+      specimenToggleBtn.addEventListener('click', function () {
+        const willOpen = specimenPanel ? specimenPanel.hidden : false;
+        setSpecimenPanelOpen(willOpen);
+      });
+    }
+
+    if (specimenCloseBtn) {
+      specimenCloseBtn.addEventListener('click', function () {
+        setSpecimenPanelOpen(false);
+      });
+    }
+
+    document.querySelectorAll('.specimen-card').forEach((card) => {
+      card.addEventListener('click', function () {
+        insertSpecimenIntoEditor(
+          card.dataset.specimenSnippet || '',
+          card.dataset.specimenAction || '',
+          card.dataset.specimenName || '样张语法'
+        );
+      });
+    });
+
     writingForm.querySelectorAll('input:not([type="file"])').forEach((input) => {
       input.addEventListener('change', markDirty);
     });
@@ -1153,6 +1734,7 @@
     bindEditorEvents(editor);
     bindMobileNativeEditorEvents();
     initializeMobileNativeEditor(editor);
+    updateWritingModeTabsVisibility();
     updateCounter();
     updateSaveButtonState();
     window.setTimeout(function () {

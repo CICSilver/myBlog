@@ -1,0 +1,1610 @@
+/* writing.css - 案头稿笺（方案 A）写作页专属样式表
+   复用 style.css 的站点色板变量，仅作用于 .edit-page 及其组件 */
+
+/* ---------- 1. 作用域变量（明暗双态，呼应诗斋朱砂与书封纸本） ---------- */
+.edit-page {
+    --cinnabar: #a6402c;
+    --cinnabar-strong: #8d311f;
+    --cinnabar-soft: rgba(166, 64, 44, 0.1);
+    --cinnabar-line: rgba(166, 64, 44, 0.56);
+    --paper-surface: #fffdf8;
+    --paper-line: rgba(130, 94, 73, 0.22);
+    --paper-rule: rgba(130, 94, 73, 0.085);
+    --paper-shadow: 0 18px 42px rgba(62, 40, 29, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.72);
+    --tab-surface: #efe3d2;
+    --tab-active-surface: #fffdf8;
+    --photo-corner: rgba(143, 75, 38, 0.58);
+    --photo-slot: rgba(234, 223, 205, 0.44);
+    --specimen-bg: #faf2e6;
+    --specimen-card-bg: #fffdf8;
+}
+
+html[data-theme="dark"] .edit-page {
+    --cinnabar: #df7f69;
+    --cinnabar-strong: #ef9984;
+    --cinnabar-soft: rgba(223, 127, 105, 0.14);
+    --cinnabar-line: rgba(223, 127, 105, 0.62);
+    --paper-surface: #241b17;
+    --paper-line: rgba(210, 145, 98, 0.22);
+    --paper-rule: rgba(242, 231, 219, 0.055);
+    --paper-shadow: 0 22px 48px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 224, 190, 0.04);
+    --tab-surface: #2e221c;
+    --tab-active-surface: #241b17;
+    --photo-corner: rgba(210, 145, 98, 0.6);
+    --photo-slot: rgba(56, 43, 36, 0.52);
+    --specimen-bg: #1e1612;
+    --specimen-card-bg: #261d18;
+}
+
+/* 与全站（首页/日记/健身/诗斋）统一 1240px 书封宽度，避免切换页面时顶部封面跳变 */
+.edit-page .page-shell {
+    width: min(1240px, calc(100% - 32px));
+    padding-bottom: 56px;
+}
+
+/* 顶部封面上的「案头」栏目小徽章 */
+.edit-page .home-cover-section-title {
+    display: inline-flex;
+    align-items: center;
+    width: max-content;
+    max-width: 100%;
+    padding: 2px 7px;
+    border: 1px solid var(--cover-line-soft);
+    border-radius: 3px;
+    color: var(--cover-muted);
+    font-family: var(--font-display);
+    font-size: 0.8rem;
+    line-height: 1.25;
+}
+
+/* ---------- 2. 写作工作区外框：去毛玻璃胶囊感，回归纸本总览 ---------- */
+.edit-page .writing-workspace {
+    min-height: auto;
+    width: min(100%, 1160px);
+    margin: 0 auto;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+    backdrop-filter: none;
+}
+
+.edit-page .writing-workspace.has-specimen {
+    width: 100%;
+}
+
+.edit-page .writing-form {
+    display: grid;
+    gap: 18px;
+}
+
+/* 顶部总览条：对齐日记 / 健身 / 诗斋的细底线编辑头 */
+.edit-page .writing-topbar {
+    position: static;
+    z-index: auto;
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 14px 20px;
+    margin: 0;
+    padding: 4px 0 16px;
+    border: 0;
+    border-bottom: 1px solid var(--line);
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+    backdrop-filter: none;
+}
+
+.edit-page .writing-titleblock {
+    display: grid;
+    gap: 5px;
+    min-width: 0;
+}
+
+.writing-title-row {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 10px 16px;
+}
+
+.edit-page .writing-titleblock h1 {
+    margin: 0;
+    font-family: var(--font-display);
+    font-size: clamp(1.85rem, 2.6vw, 2.45rem);
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    line-height: 1.08;
+}
+
+.edit-page .writing-titleblock p {
+    margin: 0;
+    color: var(--ink-soft);
+    font-size: 0.92rem;
+    line-height: 1.5;
+}
+
+.writing-back-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--ink-soft);
+    font-size: 0.88rem;
+    font-weight: 600;
+    transition: color 0.18s ease, transform 0.18s ease;
+}
+
+.writing-back-link:hover {
+    color: var(--accent-strong);
+    transform: translateX(-2px);
+}
+
+.edit-page .writing-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 14px;
+    flex-wrap: wrap;
+}
+
+/* 墨点保存状态（去胶囊边框，轻盈克制） */
+.edit-page .save-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-height: auto;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    color: var(--ink-soft);
+    font-size: 0.86rem;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.edit-page .save-status::before {
+    content: "";
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--ink-faint);
+    transition: background-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.edit-page .save-status.is-dirty,
+.edit-page .save-status.is-saving {
+    color: var(--cinnabar);
+}
+
+.edit-page .save-status.is-dirty::before,
+.edit-page .save-status.is-saving::before {
+    background: var(--cinnabar);
+    box-shadow: 0 0 0 4px var(--cinnabar-soft);
+}
+
+.edit-page .save-status.is-saved {
+    color: var(--success);
+}
+
+.edit-page .save-status.is-saved::before {
+    background: var(--success);
+    box-shadow: 0 0 0 4px var(--success-soft);
+}
+
+.edit-page .save-status.is-error {
+    color: var(--danger);
+}
+
+.edit-page .save-status.is-error::before {
+    background: var(--danger);
+    box-shadow: 0 0 0 4px var(--danger-soft);
+}
+
+/* ---------- 3. 朱砂归档钤印按钮 ---------- */
+.seal-submit-button {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 9px;
+    min-height: 40px;
+    padding: 0 16px 0 11px;
+    border: 1.5px solid var(--cinnabar-line);
+    border-radius: 4px;
+    background: var(--cinnabar-soft);
+    color: var(--cinnabar);
+    font-family: var(--font-display);
+    font-size: 0.98rem;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    box-shadow: 0 2px 0 rgba(166, 64, 44, 0.2);
+    transition:
+        transform 0.12s ease,
+        box-shadow 0.16s ease,
+        background-color 0.18s ease,
+        border-color 0.18s ease,
+        color 0.18s ease;
+}
+
+.seal-submit-button::before {
+    content: "";
+    position: absolute;
+    inset: 2px;
+    border: 1px solid rgba(166, 64, 44, 0.22);
+    border-radius: 2px;
+    pointer-events: none;
+}
+
+.seal-submit-button:hover:not(:disabled),
+.seal-submit-button.is-dirty:not(:disabled) {
+    background: var(--cinnabar);
+    border-color: var(--cinnabar);
+    color: #fffaf5;
+    box-shadow: 0 6px 16px rgba(166, 64, 44, 0.22);
+}
+
+.seal-submit-button:hover:not(:disabled) {
+    transform: translateY(-1px);
+}
+
+.seal-submit-button:active:not(:disabled) {
+    transform: translateY(2px) scale(0.97);
+    box-shadow: 0 0 0 rgba(166, 64, 44, 0.1);
+}
+
+.seal-submit-button:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
+}
+
+.seal-submit-button:disabled {
+    cursor: wait;
+    opacity: 0.68;
+    transform: none;
+}
+
+.seal-glyph {
+    display: inline-grid;
+    place-items: center;
+    width: 22px;
+    height: 22px;
+    border: 1.5px solid currentColor;
+    border-radius: 2px;
+    font-size: 12px;
+    line-height: 1;
+    font-weight: 700;
+}
+
+/* ---------- 4. 稿纸主体 + 上沿索引纸签 ---------- */
+.manuscript-desk {
+    position: relative;
+    padding-top: 34px;
+}
+
+/* 上沿露边索引纸签：撰稿 / 对校 / 清样 | 版式样张 */
+.manuscript-index-tabs {
+    position: absolute;
+    top: 0;
+    right: 22px;
+    left: 22px;
+    z-index: 6;
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 10px;
+    pointer-events: none;
+}
+
+.manuscript-tab-group {
+    display: flex;
+    align-items: flex-end;
+    gap: 5px;
+    pointer-events: auto;
+}
+
+.manuscript-tab {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 33px;
+    padding: 0 15px;
+    border: 1px solid var(--line-strong);
+    border-bottom: 0;
+    border-radius: 5px 5px 0 0;
+    background: var(--tab-surface);
+    color: var(--ink-soft);
+    font-family: var(--font-display);
+    font-size: 0.88rem;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    transform: translateY(3px);
+    transition:
+        transform 0.18s ease,
+        height 0.18s ease,
+        background-color 0.18s ease,
+        border-color 0.18s ease,
+        color 0.18s ease;
+}
+
+.manuscript-tab:hover {
+    transform: translateY(0);
+    color: var(--ink);
+}
+
+.manuscript-tab:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
+}
+
+.manuscript-tab.is-active {
+    height: 36px;
+    transform: translateY(1px);
+    background: var(--tab-active-surface);
+    border-color: var(--paper-line);
+    color: var(--accent-strong);
+    z-index: 4;
+}
+
+.manuscript-tab.is-active::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: -2px;
+    height: 3px;
+    background: var(--tab-active-surface);
+}
+
+/* 「版式样张」纸签带一点朱砂标记，作为写作手边对照卡 */
+.manuscript-tab.is-specimen-tab {
+    border-color: var(--cinnabar-line);
+    color: var(--cinnabar);
+    background: var(--surface-strong);
+}
+
+.manuscript-tab.is-specimen-tab .specimen-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--cinnabar);
+}
+
+.manuscript-tab.is-specimen-tab.is-active {
+    background: var(--specimen-bg);
+    color: var(--cinnabar);
+    border-color: var(--cinnabar-line);
+}
+
+.manuscript-tab.is-specimen-tab.is-active::after {
+    background: var(--specimen-bg);
+}
+
+/* 稿纸主舞台（含可选右侧版式样张对照栏） */
+.manuscript-sheet {
+    position: relative;
+    z-index: 4;
+    border: 1px solid var(--paper-line);
+    border-radius: 6px;
+    background: var(--paper-surface);
+    box-shadow: var(--paper-shadow);
+    overflow: visible;
+}
+
+.manuscript-sheet::before {
+    content: "";
+    position: absolute;
+    inset: 6px;
+    border: 1px solid var(--paper-rule);
+    border-radius: 3px;
+    pointer-events: none;
+    z-index: 0;
+}
+
+.manuscript-layout {
+    position: relative;
+    z-index: 2;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+}
+
+.manuscript-layout.has-specimen {
+    grid-template-columns: minmax(0, 1fr) 348px;
+}
+
+.manuscript-main {
+    min-width: 0;
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    align-content: start;
+}
+
+/* ---------- 5. 稿纸抬头（衬线大标题 + 活页分类签 + 卷宗号 + 右上角相片贴角封面） ---------- */
+.edit-page .writing-fields {
+    position: relative;
+    z-index: 8;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 216px;
+    gap: 14px 26px;
+    align-items: start;
+    padding: 26px 28px 20px;
+    border-bottom: 1px solid var(--line);
+}
+
+.manuscript-head-left {
+    display: grid;
+    gap: 14px;
+    min-width: 0;
+}
+
+.edit-page .writing-fields .field-block {
+    gap: 6px;
+    font-size: 0.84rem;
+}
+
+.edit-page .field-title > span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+}
+
+.edit-page .field-title .form-input {
+    min-height: auto;
+    padding: 4px 0 12px;
+    border: 0;
+    border-bottom: 1px solid var(--line-strong);
+    border-radius: 0;
+    background: transparent;
+    color: var(--ink);
+    font-family: var(--font-display);
+    font-size: clamp(1.6rem, 2.5vw, 2.2rem);
+    font-weight: 700;
+    line-height: 1.25;
+    box-shadow: none;
+}
+
+.edit-page .field-title .form-input:focus {
+    border-bottom-color: var(--accent);
+    background: transparent;
+    box-shadow: none;
+}
+
+.edit-page .field-title .form-input::placeholder {
+    color: var(--ink-faint);
+    font-weight: 400;
+}
+
+/* 元信息行：卷目活页签 + 卷宗编号 */
+.manuscript-meta-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px 14px;
+}
+
+.edit-page .category-container {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 34px;
+    padding: 0 10px;
+    border: 1px solid var(--paper-line);
+    border-left: 3px solid var(--accent);
+    border-radius: 2px 4px 4px 2px;
+    background: var(--accent-soft);
+}
+
+.edit-page .category-container > span {
+    color: var(--ink-faint);
+    font-size: 0.76rem;
+    font-weight: 700;
+    letter-spacing: 0.1em;
+    white-space: nowrap;
+}
+
+.edit-page .category-container .form-input {
+    width: 122px;
+    min-height: 30px;
+    padding: 0 4px;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    color: var(--accent-strong);
+    font-size: 0.88rem;
+    font-weight: 700;
+    box-shadow: none;
+}
+
+.edit-page .category-container .form-input:focus {
+    background: transparent;
+    box-shadow: none;
+}
+
+.edit-page .category-dropdown {
+    top: calc(100% + 6px);
+    min-width: 196px;
+    padding: 5px;
+    border: 1px solid var(--paper-line);
+    border-radius: 5px;
+    background: var(--surface-strong);
+    box-shadow: 0 14px 30px rgba(0, 0, 0, 0.16);
+    z-index: 30;
+}
+
+.edit-page .dropdown-item {
+    padding: 7px 10px;
+    border-radius: 3px;
+    font-size: 0.86rem;
+}
+
+/* 卷宗编号（HTML 标题默认低调收拢，点开即改） */
+.slug-disclosure {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.slug-pill-trigger {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    height: 34px;
+    padding: 0 10px;
+    border: 1px dashed var(--line-strong);
+    border-radius: 4px;
+    background: transparent;
+    color: var(--ink-faint);
+    font-family: "Cascadia Code", "Consolas", ui-monospace, monospace;
+    font-size: 0.8rem;
+    transition: border-color 0.16s ease, color 0.16s ease;
+}
+
+.slug-pill-trigger:hover {
+    border-color: var(--accent);
+    color: var(--ink-soft);
+}
+
+.slug-pill-trigger[hidden] {
+    display: none;
+}
+
+.slug-pill-tag {
+    font-family: var(--font-body);
+    font-size: 0.75rem;
+    letter-spacing: 0.08em;
+    color: var(--ink-faint);
+}
+
+.edit-page .field-slug {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 34px;
+    padding: 0 8px 0 10px;
+    border: 1px solid var(--focus-border);
+    border-radius: 4px;
+    background: var(--control-focus-surface);
+}
+
+.edit-page .field-slug[hidden] {
+    display: none;
+}
+
+.edit-page .field-slug > span {
+    color: var(--ink-faint);
+    font-size: 0.76rem;
+    white-space: nowrap;
+}
+
+.edit-page .field-slug .form-input {
+    width: 176px;
+    min-height: 28px;
+    padding: 0 4px;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    font-family: "Cascadia Code", "Consolas", ui-monospace, monospace;
+    font-size: 0.82rem;
+    box-shadow: none;
+}
+
+.edit-page .field-slug .form-input:focus {
+    background: transparent;
+    box-shadow: none;
+}
+
+.slug-collapse-btn {
+    padding: 2px 6px;
+    border: 0;
+    border-radius: 3px;
+    background: var(--accent-soft);
+    color: var(--accent-strong);
+    font-size: 0.74rem;
+    font-weight: 600;
+}
+
+/* 右上角「相片贴角」封面卡位 */
+.edit-page .field-cover {
+    grid-column: auto;
+    display: grid;
+    gap: 6px;
+    justify-items: end;
+}
+
+.edit-page .field-cover > span:first-child {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+}
+
+.cover-photo-mount {
+    position: relative;
+    width: 216px;
+    padding: 6px;
+    border: 1px solid var(--line);
+    border-radius: 3px;
+    background: var(--surface-strong);
+    box-shadow: 0 6px 18px rgba(36, 28, 24, 0.08);
+    transform: rotate(0.75deg);
+    transition: transform 0.2s ease, box-shadow 0.2s ease;
+}
+
+.cover-photo-mount:hover,
+.cover-photo-mount:focus-within {
+    transform: rotate(0deg) translateY(-1px);
+    box-shadow: 0 10px 24px rgba(36, 28, 24, 0.14);
+}
+
+.photo-corner {
+    position: absolute;
+    width: 15px;
+    height: 15px;
+    z-index: 4;
+    pointer-events: none;
+}
+
+.photo-corner.is-tl {
+    top: -2px;
+    left: -2px;
+    border-top: 3px solid var(--photo-corner);
+    border-left: 3px solid var(--photo-corner);
+}
+
+.photo-corner.is-tr {
+    top: -2px;
+    right: -2px;
+    border-top: 3px solid var(--photo-corner);
+    border-right: 3px solid var(--photo-corner);
+}
+
+.photo-corner.is-bl {
+    bottom: -2px;
+    left: -2px;
+    border-bottom: 3px solid var(--photo-corner);
+    border-left: 3px solid var(--photo-corner);
+}
+
+.photo-corner.is-br {
+    bottom: -2px;
+    right: -2px;
+    border-bottom: 3px solid var(--photo-corner);
+    border-right: 3px solid var(--photo-corner);
+}
+
+.edit-page .cover-upload-row {
+    position: relative;
+    display: block;
+    width: 100%;
+}
+
+.edit-page .cover-dropzone {
+    width: 100%;
+    aspect-ratio: 16 / 10;
+    border: 1px dashed var(--paper-line);
+    border-radius: 2px;
+    background: var(--photo-slot);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+}
+
+.edit-page .cover-dropzone.has-cover {
+    border-style: solid;
+    border-color: var(--line);
+}
+
+.edit-page .cover-plus {
+    width: 34px;
+    height: 34px;
+    border-color: var(--cover-upload-line);
+}
+
+.edit-page .cover-plus::before {
+    width: 14px;
+}
+
+.edit-page .cover-plus::after {
+    height: 14px;
+}
+
+.cover-empty-caption {
+    color: var(--ink-soft);
+    font-family: var(--font-display);
+    font-size: 0.78rem;
+    letter-spacing: 0.06em;
+    pointer-events: none;
+}
+
+.cover-dropzone.has-cover .cover-empty-caption {
+    display: none;
+}
+
+.edit-page .cover-remove-button {
+    position: absolute;
+    top: -10px;
+    right: -10px;
+    z-index: 6;
+    width: 26px;
+    height: 26px;
+    font-size: 1rem;
+    border-color: var(--paper-line);
+    background: var(--surface-strong);
+    box-shadow: 0 4px 10px rgba(0, 0, 0, 0.16);
+}
+
+.edit-page .cover-upload-status {
+    font-size: 0.76rem;
+    text-align: right;
+    min-height: 1.2em;
+}
+
+/* ---------- 6. 编辑器主体（去重阴影大圆角，拉齐 blog_detail 成稿排版 & 深色弹窗） ---------- */
+.edit-page .writing-workspace .editor-stage {
+    min-height: 480px;
+    border: 0;
+    border-radius: 0;
+    background: var(--paper-surface);
+    box-shadow: none;
+}
+
+.edit-page .editor-stage .editormd {
+    background: var(--paper-surface);
+}
+
+/* 精简笔搁风格工具栏 */
+.edit-page .editor-stage .editormd-toolbar {
+    background: linear-gradient(180deg, var(--surface-strong), var(--paper-surface));
+    border-bottom: 1px solid var(--line);
+    min-height: 40px;
+}
+
+.edit-page .editor-stage .editormd-toolbar-container {
+    padding: 0 14px;
+}
+
+.edit-page .editor-stage .editormd-menu {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 2px;
+    padding: 4px 0;
+}
+
+.edit-page .editor-stage .editormd-menu > li {
+    margin: 0;
+}
+
+.edit-page .editor-stage .editormd-menu > li.divider {
+    width: 1px;
+    height: 16px;
+    margin: 0 6px;
+    border-right: 1px solid var(--line);
+}
+
+.edit-page .editor-stage .editormd-menu > li > a {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 30px;
+    height: 30px;
+    padding: 0 6px;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    color: var(--ink-soft);
+    transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.edit-page .editor-stage .editormd-menu > li > a:hover,
+.edit-page .editor-stage .editormd-menu > li > a.active {
+    background: var(--accent-soft);
+    border-color: var(--paper-line);
+    color: var(--accent-strong);
+}
+
+/* CodeMirror 稿纸阅读手感 */
+.edit-page .writing-workspace .editor-stage .CodeMirror {
+    font-family: var(--font-body);
+    font-size: 15.5px;
+    line-height: 1.9;
+    color: var(--ink);
+}
+
+.edit-page .editor-stage .CodeMirror-gutters {
+    background: transparent;
+    border-right: 1px solid var(--paper-rule);
+}
+
+.edit-page .editor-stage .CodeMirror-linenumber {
+    color: var(--ink-faint);
+    font-size: 12px;
+}
+
+/* CodeMirror Markdown 语法着色（适配暖宣纸与暗木漆） */
+.edit-page .editor-stage .cm-header {
+    color: var(--accent-strong);
+    font-family: var(--font-display);
+    font-weight: 700;
+}
+
+.edit-page .editor-stage .cm-quote {
+    color: var(--ink-soft);
+    font-style: italic;
+}
+
+.edit-page .editor-stage .cm-strong {
+    color: var(--ink);
+    font-weight: 700;
+}
+
+.edit-page .editor-stage .cm-em {
+    color: var(--ink-soft);
+}
+
+.edit-page .editor-stage .cm-link,
+.edit-page .editor-stage .cm-url {
+    color: var(--accent);
+}
+
+.edit-page .editor-stage .cm-comment {
+    color: var(--ink-soft);
+}
+
+.edit-page .editor-stage .cm-hr {
+    color: var(--accent);
+}
+
+/* 右侧实时预览 & 清样预览 & 版式样张：与 blog_detail.html 1:1 对齐 */
+.edit-page .editor-stage .editormd-preview {
+    border-left: 1px solid var(--line);
+}
+
+.edit-page .writing-workspace .editor-stage .editormd-preview-container,
+.writing-proof-body,
+.specimen-preview {
+    color: var(--ink);
+    background: transparent !important;
+    font-family: var(--font-body);
+    font-size: 15.5px;
+    line-height: 1.95;
+}
+
+.edit-page .writing-workspace .editor-stage .editormd-preview-container {
+    padding: 24px 30px;
+}
+
+.edit-page .editor-stage .editormd-preview-container h1,
+.edit-page .editor-stage .editormd-preview-container h2,
+.edit-page .editor-stage .editormd-preview-container h3,
+.edit-page .editor-stage .editormd-preview-container h4,
+.writing-proof-body h1,
+.writing-proof-body h2,
+.writing-proof-body h3,
+.writing-proof-body h4,
+.specimen-preview h2,
+.specimen-preview h3 {
+    font-family: var(--font-display);
+    color: var(--ink);
+    border-bottom-color: var(--line);
+    line-height: 1.3;
+}
+
+.edit-page .editor-stage .editormd-preview-container h2,
+.writing-proof-body h2,
+.specimen-preview h2 {
+    padding-bottom: 0.3em;
+    border-bottom: 1px solid var(--line);
+}
+
+.edit-page .editor-stage .editormd-preview-container p,
+.edit-page .editor-stage .editormd-preview-container li,
+.edit-page .editor-stage .editormd-preview-container blockquote,
+.writing-proof-body p,
+.writing-proof-body li,
+.writing-proof-body blockquote,
+.specimen-preview p,
+.specimen-preview li,
+.specimen-preview blockquote {
+    line-height: 1.95;
+    color: var(--ink);
+}
+
+.edit-page .editor-stage .editormd-preview-container blockquote,
+.writing-proof-body blockquote,
+.specimen-preview blockquote {
+    margin: 1rem 0;
+    padding: 2px 0 2px 14px;
+    color: var(--ink-soft);
+    border-left: 3px solid var(--line-strong);
+    background: transparent;
+    font-size: inherit;
+    font-style: normal;
+}
+
+.edit-page .editor-stage .editormd-preview-container hr,
+.writing-proof-body hr,
+.specimen-preview hr {
+    height: 1px;
+    padding: 0;
+    border: 0;
+    margin: 2rem 0;
+    background: linear-gradient(
+        90deg,
+        transparent 0%,
+        var(--divider-line-faint) 14%,
+        var(--divider-line) 34%,
+        var(--divider-accent) 50%,
+        var(--divider-line) 66%,
+        var(--divider-line-faint) 86%,
+        transparent 100%
+    );
+    box-shadow: 0 1px 0 var(--divider-glow);
+}
+
+.edit-page .editor-stage .editormd-preview-container a,
+.writing-proof-body a,
+.specimen-preview a {
+    color: var(--accent-strong);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+}
+
+.edit-page .editor-stage .editormd-preview-container :not(pre) > code,
+.writing-proof-body :not(pre) > code,
+.specimen-preview :not(pre) > code {
+    color: var(--ink);
+    background: var(--accent-soft);
+    border: 0;
+    border-radius: 6px;
+    padding: 0.16em 0.36em;
+    font-family: "Cascadia Code", "Consolas", monospace;
+    font-size: 0.88em;
+}
+
+.edit-page .editor-stage .editormd-preview-container pre,
+.edit-page .editor-stage .editormd-preview-container pre.prettyprint,
+.writing-proof-body pre,
+.specimen-preview pre {
+    padding: 16px 18px;
+    border: 0;
+    border-radius: 12px;
+    color: var(--pre-ink);
+    background: var(--pre-surface);
+    box-shadow: var(--pre-shadow);
+    overflow-x: auto;
+}
+
+.edit-page .editor-stage .editormd-preview-container ol.linenums {
+    margin: 0;
+    padding-left: 2.2em;
+    color: rgba(244, 232, 220, 0.45);
+}
+
+.edit-page .editor-stage .editormd-preview-container ol.linenums li {
+    color: var(--pre-ink);
+    background: transparent;
+    line-height: 1.65;
+}
+
+/* 对齐 blog_detail.html 的深木代码块可读高亮色，避免 prettify 默认浅色主题字色发暗 */
+.edit-page .editor-stage .editormd-preview-container pre.prettyprint .pln {
+    color: #f4e8dc;
+}
+.edit-page .editor-stage .editormd-preview-container pre.prettyprint .pun,
+.edit-page .editor-stage .editormd-preview-container pre.prettyprint .opn,
+.edit-page .editor-stage .editormd-preview-container pre.prettyprint .clo {
+    color: #c7b6a7;
+}
+.edit-page .editor-stage .editormd-preview-container pre.prettyprint .kwd {
+    color: #efb07a;
+}
+.edit-page .editor-stage .editormd-preview-container pre.prettyprint .str,
+.edit-page .editor-stage .editormd-preview-container pre.prettyprint .atv {
+    color: #9ed0a8;
+}
+.edit-page .editor-stage .editormd-preview-container pre.prettyprint .com {
+    color: #9e8a7d;
+}
+.edit-page .editor-stage .editormd-preview-container pre.prettyprint .typ,
+.edit-page .editor-stage .editormd-preview-container pre.prettyprint .atn {
+    color: #e5c07b;
+}
+.edit-page .editor-stage .editormd-preview-container pre.prettyprint .lit,
+.edit-page .editor-stage .editormd-preview-container pre.prettyprint .tag {
+    color: #df8a76;
+}
+
+.edit-page .editor-stage .editormd-preview-container pre code,
+.writing-proof-body pre code,
+.specimen-preview pre code {
+    color: inherit;
+    background: transparent;
+    padding: 0;
+    font-family: "Cascadia Code", "Consolas", monospace;
+}
+
+.edit-page .editor-stage .editormd-preview-container img,
+.writing-proof-body img {
+    display: block;
+    max-width: 100%;
+    height: auto;
+    margin: 1.4rem auto;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--table-surface);
+}
+
+/* 修复 Editor.md 弹窗在深色/浅色下的割裂感 */
+.edit-page .editormd-dialog {
+    border: 1px solid var(--paper-line);
+    border-radius: 8px;
+    background: var(--modal-surface);
+    color: var(--ink);
+    box-shadow: var(--modal-shadow);
+}
+
+.edit-page .editormd-dialog-header {
+    background: var(--surface-strong);
+    border-bottom: 1px solid var(--line);
+    color: var(--ink);
+    border-radius: 8px 8px 0 0;
+}
+
+.edit-page .editormd-dialog-title {
+    color: var(--ink);
+    font-family: var(--font-display);
+}
+
+.edit-page .editormd-dialog-close {
+    color: var(--ink-soft);
+}
+
+.edit-page .editormd-dialog-close:hover {
+    color: var(--accent-strong);
+}
+
+.edit-page .editormd-form label {
+    color: var(--ink-soft);
+}
+
+.edit-page .editormd-form input[type="text"],
+.edit-page .editormd-form input[type="number"],
+.edit-page .editormd-form textarea,
+.edit-page .editormd-form select {
+    border: 1px solid var(--line-strong);
+    border-radius: 4px;
+    background: var(--control-surface);
+    color: var(--ink);
+}
+
+.edit-page .editormd-dialog-footer {
+    border-top: 1px solid var(--line);
+    background: transparent;
+}
+
+.edit-page .editormd-btn,
+.edit-page .editormd-enter-btn,
+.edit-page .editormd-cancel-btn {
+    border: 1px solid var(--line-strong);
+    border-radius: 4px;
+    background: var(--control-surface);
+    color: var(--ink);
+}
+
+.edit-page .editormd-enter-btn {
+    border-color: var(--accent);
+    background: var(--accent);
+    color: var(--button-ink);
+}
+
+/* ---------- 7. 全宽「清样」视图（按 blog_detail 真实排版预演成稿） ---------- */
+.editor-stage.is-proof-mode .editormd,
+.editor-stage.is-proof-mode .mobile-editor-shell {
+    display: none !important;
+}
+
+.writing-proof-sheet {
+    padding: clamp(24px, 4vw, 42px);
+    min-height: 500px;
+}
+
+.writing-proof-sheet[hidden] {
+    display: none;
+}
+
+.writing-proof-inner {
+    max-width: 780px;
+    margin: 0 auto;
+    display: grid;
+    gap: 20px;
+}
+
+.writing-proof-lead {
+    display: grid;
+    gap: 10px;
+    padding-bottom: 18px;
+    border-bottom: 1px solid var(--line);
+}
+
+.writing-proof-lead h2 {
+    margin: 0;
+    font-family: var(--font-display);
+    font-size: clamp(1.9rem, 3.2vw, 2.75rem);
+    line-height: 1.14;
+}
+
+.writing-proof-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 14px;
+    color: var(--ink-soft);
+    font-size: 0.9rem;
+}
+
+.writing-proof-cover {
+    margin: 0;
+    overflow: hidden;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--table-surface);
+}
+
+.writing-proof-cover[hidden] {
+    display: none;
+}
+
+.writing-proof-cover img {
+    display: block;
+    width: auto;
+    max-width: 100%;
+    max-height: 460px;
+    margin: 0 auto;
+    object-fit: contain;
+}
+
+.writing-proof-empty {
+    color: var(--ink-faint);
+    font-family: var(--font-display);
+    padding: 24px 0;
+}
+
+/* ---------- 8. 右侧「版式样张」活页对照卡 ---------- */
+.writing-specimen-panel {
+    border-left: 1px solid var(--paper-line);
+    background: var(--specimen-bg);
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    border-radius: 0 6px 6px 0;
+}
+
+.writing-specimen-panel[hidden] {
+    display: none;
+}
+
+.specimen-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 18px 18px 14px;
+    border-bottom: 1px solid var(--line);
+}
+
+.specimen-head h2 {
+    margin: 4px 0 4px;
+    font-family: var(--font-display);
+    font-size: 1.24rem;
+    line-height: 1.2;
+}
+
+.specimen-head p {
+    margin: 0;
+    color: var(--ink-soft);
+    font-size: 0.8rem;
+    line-height: 1.55;
+}
+
+.specimen-close-btn {
+    flex: 0 0 auto;
+    padding: 4px 8px;
+    border: 1px solid var(--line-strong);
+    border-radius: 4px;
+    background: transparent;
+    color: var(--ink-soft);
+    font-size: 0.78rem;
+}
+
+.specimen-close-btn:hover {
+    border-color: var(--accent);
+    color: var(--accent-strong);
+}
+
+.specimen-notice {
+    margin: 12px 16px 0;
+    padding: 9px 12px;
+    border-left: 2px solid var(--accent);
+    border-radius: 0 4px 4px 0;
+    background: var(--accent-soft);
+    color: var(--ink-soft);
+    font-size: 0.78rem;
+    line-height: 1.55;
+}
+
+.specimen-notice strong {
+    color: var(--accent-strong);
+}
+
+.specimen-list {
+    display: grid;
+    gap: 10px;
+    padding: 14px 16px 18px;
+    overflow-y: auto;
+    max-height: 760px;
+}
+
+.specimen-card {
+    display: grid;
+    gap: 8px;
+    width: 100%;
+    padding: 12px 13px;
+    border: 1px solid var(--line);
+    border-radius: 5px;
+    background: var(--specimen-card-bg);
+    color: inherit;
+    text-align: left;
+    transition: border-color 0.16s ease, box-shadow 0.16s ease, transform 0.14s ease;
+}
+
+.specimen-card:hover {
+    border-color: var(--accent);
+    box-shadow: 0 6px 18px rgba(62, 40, 29, 0.08);
+    transform: translateY(-1px);
+}
+
+.specimen-card:active {
+    transform: translateY(1px);
+}
+
+.specimen-card-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.specimen-card-name {
+    font-family: var(--font-display);
+    font-size: 0.88rem;
+    font-weight: 700;
+    color: var(--ink);
+}
+
+.specimen-card-insert {
+    padding: 1px 7px;
+    border: 1px solid var(--paper-line);
+    border-radius: 3px;
+    color: var(--accent-strong);
+    font-size: 0.72rem;
+    font-weight: 600;
+}
+
+.specimen-card:hover .specimen-card-insert {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--button-ink);
+}
+
+.specimen-preview {
+    padding: 8px 10px;
+    border: 1px dashed var(--paper-rule);
+    border-radius: 4px;
+    background: var(--paper-surface);
+    font-size: 0.86rem;
+    line-height: 1.75;
+    pointer-events: none;
+}
+
+.specimen-preview > :first-child {
+    margin-top: 0;
+}
+
+.specimen-preview > :last-child {
+    margin-bottom: 0;
+}
+
+.specimen-preview h2 {
+    font-size: 1.12rem;
+    margin: 0 0 4px;
+}
+
+.specimen-preview h3 {
+    font-size: 0.96rem;
+    margin: 4px 0 0;
+}
+
+.specimen-preview hr {
+    margin: 10px 0;
+}
+
+.specimen-preview pre {
+    padding: 8px 10px;
+    border-radius: 6px;
+    font-size: 0.76rem;
+    margin: 0;
+}
+
+.specimen-preview ul {
+    margin: 0;
+    padding-left: 1.2em;
+}
+
+.specimen-preview table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.78rem;
+}
+
+.specimen-preview table th,
+.specimen-preview table td {
+    padding: 4px 8px;
+    border: 1px solid var(--line);
+    text-align: left;
+}
+
+.specimen-preview table thead tr {
+    background: var(--table-head-surface);
+}
+
+.specimen-syntax {
+    display: block;
+    padding: 5px 8px;
+    border-radius: 3px;
+    background: var(--surface-muted);
+    color: var(--ink-soft);
+    font-family: "Cascadia Code", "Consolas", ui-monospace, monospace;
+    font-size: 0.75rem;
+    line-height: 1.45;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+.specimen-feedback {
+    padding: 8px 16px;
+    border-top: 1px solid var(--line);
+    color: var(--success);
+    font-size: 0.78rem;
+    font-weight: 600;
+    min-height: 32px;
+}
+
+/* ---------- 9. 稿纸底栏（版心注脚） ---------- */
+.edit-page .writing-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px 18px;
+    margin: 0;
+    padding: 12px 24px;
+    border-top: 1px solid var(--line);
+    background: linear-gradient(180deg, transparent, rgba(162, 91, 51, 0.03));
+}
+
+.edit-page .writing-metrics {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px 16px;
+    color: var(--ink-faint);
+    font-size: 0.84rem;
+    font-weight: 600;
+}
+
+.edit-page .writing-metrics span {
+    display: inline-flex;
+    align-items: center;
+    min-height: auto;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+}
+
+.edit-page .writing-metrics span + span::before {
+    content: "·";
+    margin-right: 14px;
+    color: var(--line-strong);
+}
+
+.edit-page .editor-note {
+    font-size: 0.8rem;
+    color: var(--ink-faint);
+    line-height: 1.5;
+}
+
+/* 移动端原生编辑器融入稿纸风格 */
+.edit-page .editor-stage.is-mobile-native-editor .mobile-editor-shell {
+    border: 0;
+    border-radius: 0;
+    background: var(--paper-surface);
+}
+
+.edit-page .mobile-editor-toolbar {
+    background: linear-gradient(180deg, var(--surface-strong), var(--paper-surface));
+    padding: 8px 12px;
+}
+
+/* ---------- 10. 响应式断点 ---------- */
+@media (max-width: 1080px) {
+    .manuscript-layout.has-specimen {
+        grid-template-columns: 1fr;
+    }
+
+    .writing-specimen-panel {
+        border-left: 0;
+        border-top: 1px solid var(--paper-line);
+        border-radius: 0 0 6px 6px;
+    }
+
+    .specimen-list {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        max-height: 440px;
+    }
+}
+
+@media (max-width: 760px) {
+    .edit-page .page-shell {
+        width: min(100% - 20px, 100%);
+        padding-bottom: 36px;
+    }
+
+    .edit-page .writing-workspace {
+        padding: 0;
+        border-radius: 0;
+    }
+
+    .edit-page .writing-topbar {
+        flex-direction: row;
+        align-items: flex-end;
+        padding: 2px 0 12px;
+        margin: 0;
+        gap: 10px 12px;
+    }
+
+    .edit-page .writing-titleblock h1 {
+        font-size: 1.55rem;
+    }
+
+    .edit-page .writing-actions {
+        display: flex;
+        flex-direction: row;
+        align-items: center;
+        gap: 10px;
+        width: auto;
+    }
+
+    .edit-page .writing-actions .save-status {
+        width: auto;
+        justify-content: flex-start;
+        font-size: 0.78rem;
+    }
+
+    .seal-submit-button {
+        min-height: 36px;
+        padding: 0 12px 0 9px;
+        font-size: 0.88rem;
+    }
+
+    .manuscript-desk {
+        padding-top: 32px;
+    }
+
+    .manuscript-index-tabs {
+        left: 8px;
+        right: 8px;
+    }
+
+    .manuscript-tab {
+        height: 31px;
+        padding: 0 10px;
+        font-size: 0.8rem;
+    }
+
+    .manuscript-tab.is-active {
+        height: 34px;
+    }
+
+    #mode-tab-split {
+        display: none;
+    }
+
+    .edit-page .writing-fields {
+        grid-template-columns: 1fr;
+        gap: 12px;
+        padding: 18px 16px 14px;
+    }
+
+    .edit-page .field-cover {
+        justify-items: stretch;
+    }
+
+    .cover-photo-mount {
+        width: 100%;
+        transform: none;
+    }
+
+    .edit-page .cover-dropzone:not(.has-cover) {
+        aspect-ratio: auto;
+        min-height: 64px;
+        flex-direction: row;
+        gap: 10px;
+    }
+
+    .edit-page .cover-dropzone:not(.has-cover) .cover-plus {
+        width: 28px;
+        height: 28px;
+    }
+
+    .edit-page .cover-upload-status {
+        text-align: left;
+    }
+
+    .edit-page .field-slug .form-input {
+        width: 132px;
+    }
+
+    .specimen-list {
+        grid-template-columns: 1fr;
+        max-height: 380px;
+    }
+
+    .edit-page .writing-footer {
+        flex-direction: column;
+        align-items: flex-start;
+        padding: 12px 16px;
+        gap: 6px;
+    }
+
+    .writing-proof-sheet {
+        padding: 18px 16px;
+    }
+}
