@@ -366,8 +366,8 @@ class TestPoetryMeterBackendAndRoutes(unittest.TestCase):
                 'id="btnMeterDock"',
                 'id="btnMeterCollect"',
                 'id="poetryCharTooltip"',
-                'poetry.css?v=20261201-meter',
-                'poetry.js?v=20261201-meter',
+                'poetry.css?v=20261206-stream',
+                'poetry.js?v=20261206-stream',
                 '〔清平乐〕',
             ]
             for frag in required_fragments:

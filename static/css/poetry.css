@@ -1513,9 +1513,78 @@ html[data-theme="dark"] .verse-line.is-excerpt-liked .verse-line-text {
   animation: salonBreath 1.8s ease-in-out infinite;
 }
 
+.salon-msg.is-pending.is-streaming,
+.salon-msg.is-pending.is-thinking {
+  opacity: 1;
+  animation: none;
+}
+
 @keyframes salonBreath {
   0%, 100% { opacity: 0.76; }
   50% { opacity: 0.48; }
+}
+
+.salon-thought-summary {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 5px 10px;
+  border-left: 1.5px solid var(--line-strong);
+  background: var(--surface-strong);
+  font-family: var(--font-body);
+  font-size: 0.82rem;
+  line-height: 1.65;
+  color: var(--ink-soft);
+  transition: opacity 0.24s ease;
+}
+
+.salon-thought-summary.is-settled {
+  padding: 2px 8px;
+  background: transparent;
+  font-size: 0.76rem;
+  color: var(--ink-faint);
+  opacity: 0.82;
+}
+
+.salon-thought-dot {
+  flex-shrink: 0;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--cinnabar);
+  transform: translateY(-1px);
+  animation: salonThoughtPulse 1.5s ease-in-out infinite;
+}
+
+.salon-thought-summary.is-settled .salon-thought-dot {
+  animation: none;
+  opacity: 0.45;
+}
+
+@keyframes salonThoughtPulse {
+  0%, 100% { opacity: 0.9; transform: translateY(-1px) scale(1); }
+  50% { opacity: 0.3; transform: translateY(-1px) scale(0.8); }
+}
+
+.salon-thought-text {
+  min-width: 0;
+  word-break: break-word;
+}
+
+.salon-stream-cursor {
+  display: inline-block;
+  width: 2px;
+  height: 1em;
+  margin-left: 3px;
+  vertical-align: -0.14em;
+  background: var(--cinnabar);
+  border-radius: 1px;
+  animation: salonCursorBlink 0.95s steps(2, start) infinite;
+}
+
+@keyframes salonCursorBlink {
+  0%, 100% { opacity: 0.88; }
+  50% { opacity: 0.12; }
 }
 
 .salon-msg-meta {

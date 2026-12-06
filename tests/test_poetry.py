@@ -2986,8 +2986,8 @@ class TestPoetryArtisanRedesign(unittest.TestCase):
 
         self.assertIn('class="poetry-flip-grid poetry-stage-card is-flipped" id="immersiveCardInner"', hall_html)
         self.assertNotIn("poetry-stage-controls", hall_html)
-        self.assertIn("poetry.css?v=20261201-meter", hall_html)
-        self.assertIn("poetry.js?v=20261201-meter", hall_html)
+        self.assertIn("poetry.css?v=20261206-stream", hall_html)
+        self.assertIn("poetry.js?v=20261206-stream", hall_html)
         self.assertIn('class="page-curl-trigger" id="btnFlipCard"', hall_html)
         self.assertNotIn('id="btnFlipCard" type="button" data-hall-flip-trigger', hall_html)
         self.assertIn('id="flipCardLabel">合回词眼</span>', hall_html)
@@ -3226,6 +3226,305 @@ const mockApi = {{
         )
         self.assertEqual(proc.returncode, 0, f"Node artisan test failed:\nSTDOUT: {proc.stdout}\nSTDERR: {proc.stderr}")
         self.assertIn("ARTISAN_REDESIGN_JS_OK", proc.stdout)
+
+    def test_frontend_js_salon_controller_sse_streaming_and_fallback(self):
+        """调用 Node.js 验证 SalonController 真 SSE 流式输出、中文思考摘要、原地更新、切诗关闭与断线降级轮询"""
+        node_bin = "/root/.nvm/versions/node/v24.12.0/bin/node"
+        if not os.path.exists(node_bin):
+            node_bin = shutil.which("node")
+        if not node_bin:
+            self.skipTest("Node.js 不可用")
+
+        js_path = PROJECT_ROOT / "static" / "js" / "poetry.js"
+        script = f"""
+const assert = require("assert");
+const {{ SalonController }} = require({json.dumps(str(js_path))});
+
+function makeEl(id, tag = "div") {{
+  const el = {{
+    id,
+    tagName: tag.toUpperCase(),
+    className: "",
+    textContent: "",
+    _innerHTML: "",
+    value: "",
+    hidden: false,
+    disabled: false,
+    style: {{}},
+    classList: {{
+      _set: new Set(),
+      add(...cls) {{ cls.forEach(c => this._set.add(c)); }},
+      remove(...cls) {{ cls.forEach(c => this._set.delete(c)); }},
+      contains(c) {{ return this._set.has(c); }}
+    }},
+    scrollHeight: 120,
+    clientHeight: 100,
+    scrollTop: 20,
+    attrs: {{}},
+    children: [],
+    listeners: {{}},
+    setAttribute(k, v) {{ this.attrs[k] = String(v); }},
+    getAttribute(k) {{ return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; }},
+    addEventListener(ev, fn) {{ (this.listeners[ev] = this.listeners[ev] || []).push(fn); }},
+    appendChild(child) {{ this.children.push(child); return child; }},
+    remove() {{}},
+    focus() {{ this._focused = true; }},
+    querySelector(sel) {{
+      if (sel.startsWith("#")) return elMap[sel.slice(1)] || null;
+      return null;
+    }}
+  }};
+  Object.defineProperty(el, "innerHTML", {{
+    get() {{ return this._innerHTML; }},
+    set(v) {{ this._innerHTML = String(v); }}
+  }});
+  el.querySelectorAll = (sel) => {{
+    if (sel.includes(".salon-msg")) {{
+      const removed = [];
+      for (const c of el.children) {{
+        if (c.className && (c.className.includes("salon-msg") || c.className.includes("salon-offline-note"))) {{
+          c.remove = () => {{
+            const idx = el.children.indexOf(c);
+            if (idx >= 0) el.children.splice(idx, 1);
+          }};
+          removed.push(c);
+        }}
+      }}
+      return removed;
+    }}
+    return [];
+  }};
+  return el;
+}}
+
+const elMap = {{
+  salonCurrentPoemLabel: makeEl("salonCurrentPoemLabel", "span"),
+  btnBackToTodayPoem: makeEl("btnBackToTodayPoem", "button"),
+  salonMemoryCount: makeEl("salonMemoryCount", "b"),
+  salonMessagesList: makeEl("salonMessagesList", "div"),
+  salonEmptyState: makeEl("salonEmptyState", "div"),
+  btnSalonAskOpening: makeEl("btnSalonAskOpening", "button"),
+  salonComposerForm: makeEl("salonComposerForm", "form"),
+  salonInput: makeEl("salonInput", "textarea"),
+  btnSalonSend: makeEl("btnSalonSend", "button")
+}};
+const panel = makeEl("poetrySalonPanel", "section");
+panel.setAttribute("data-today-poem-id", "poem_01");
+panel.querySelector = (sel) => elMap[sel.replace(/^#/, "")] || null;
+
+const toastEl = makeEl("toastNotice", "div");
+const toastMsgEl = makeEl("toastMessage", "span");
+global.document = {{
+  createElement: (tag) => makeEl("", tag),
+  getElementById: (id) => (id === "toastMessage" ? toastMsgEl : toastEl),
+  body: makeEl("body", "body")
+}};
+
+const createdES = [];
+class MockEventSource {{
+  constructor(url) {{
+    this.url = url;
+    this.listeners = {{}};
+    this.closed = false;
+    createdES.push(this);
+  }}
+  addEventListener(name, fn) {{
+    (this.listeners[name] = this.listeners[name] || []).push(fn);
+  }}
+  emit(name, dataObj) {{
+    const fns = this.listeners[name] || [];
+    const ev = dataObj === undefined ? {{}} : {{ data: JSON.stringify(dataObj) }};
+    fns.forEach(fn => fn(ev));
+  }}
+  close() {{
+    this.closed = true;
+  }}
+}}
+
+const wait = (ms) => new Promise(r => setTimeout(r, ms));
+
+(async () => {{
+  let pollCalls = 0;
+  let scenario = "sse_ok";
+  const api = {{
+    async getSalonThread(poemId, jobId) {{
+      pollCalls += 1;
+      if (scenario === "init_idle") {{
+        return {{ status: "success", poem_id: poemId, messages: [], memory_count: 1, pending: false, job_id: "", job_status: "idle", error_message: "" }};
+      }}
+      if (scenario === "sse_fallback") {{
+        if (pollCalls === 1) {{
+          return {{
+            status: "success",
+            poem_id: poemId,
+            messages: [{{ role: "user", content: "这句如何？" }}],
+            memory_count: 2,
+            pending: true,
+            job_id: "job_fb",
+            job_status: "running",
+            live_stage: "streaming",
+            live_text: "轮询接力吐出前半句",
+            live_thought_summary: "正在细品词句节奏"
+          }};
+        }}
+        return {{
+          status: "success",
+          poem_id: poemId,
+          messages: [
+            {{ role: "user", content: "这句如何？" }},
+            {{ role: "assistant", content: "轮询接力吐出前半句，再补上后半句。" }}
+          ],
+          memory_count: 3,
+          pending: false,
+          job_id: "job_fb",
+          job_status: "done",
+          error_message: ""
+        }};
+      }}
+      return {{ status: "success", poem_id: poemId, messages: [], memory_count: 1, pending: false }};
+    }},
+    async postSalonChat(payload) {{
+      if (scenario === "sse_ok") {{
+        return {{
+          status: "accepted",
+          pending: true,
+          job_id: "job_sse_1",
+          stream_token: "tok_abc123",
+          poem_id: payload.poem_id,
+          messages: [{{ role: "user", content: payload.message }}],
+          memory_count: 1
+        }};
+      }}
+      if (scenario === "sse_fallback") {{
+        return {{
+          status: "accepted",
+          pending: true,
+          job_id: "job_fb",
+          stream_token: "tok_fb",
+          poem_id: payload.poem_id,
+          messages: [{{ role: "user", content: payload.message }}],
+          memory_count: 2
+        }};
+      }}
+      if (scenario === "sse_server_err") {{
+        return {{
+          status: "accepted",
+          pending: true,
+          job_id: "job_err",
+          stream_token: "tok_err",
+          poem_id: payload.poem_id,
+          messages: [{{ role: "user", content: payload.message }}],
+          memory_count: 3
+        }};
+      }}
+      throw new Error("unexpected");
+    }}
+  }};
+
+  const ctrl = new SalonController(panel, api, {{
+    EventSource: MockEventSource,
+    pollIntervalMs: 15,
+    slowHintDelayMs: 5000
+  }});
+
+  scenario = "init_idle";
+  ctrl.onPoemChanged({{ id: "poem_01", dynasty: "唐代", author: "王维", title: "竹里馆" }});
+  await wait(15);
+
+  // 场景 1：SSE 实时思考中文摘要 -> 原地增量 delta -> done 落定
+  scenario = "sse_ok";
+  elMap.salonInput.value = "明月来相照妙在哪里？";
+  await ctrl.sendChat();
+  assert.strictEqual(createdES.length, 1, "should open EventSource when stream_token present");
+  assert.ok(createdES[0].url.includes("token=tok_abc123"));
+  assert.ok(createdES[0].url.includes("job_id=job_sse_1"));
+
+  const userNodeBefore = elMap.salonMessagesList.children[0];
+  const pendingNodeBefore = elMap.salonMessagesList.children[1];
+
+  createdES[0].emit("thought", {{ stage: "thinking", thought_summary: "正在聚焦“明月来相照”的拟人意象。" }});
+  assert.strictEqual(elMap.salonMessagesList.children[0], userNodeBefore, "must not recreate history nodes");
+  assert.strictEqual(elMap.salonMessagesList.children[1], pendingNodeBefore, "must update streaming node in place");
+  assert.ok(pendingNodeBefore.className.includes("is-thinking"));
+  assert.ok(pendingNodeBefore.innerHTML.includes("正在聚焦“明月来相照”的拟人意象。"));
+  assert.ok(!pendingNodeBefore.innerHTML.includes("salon-msg-body"), "thought-only stage hides placeholder body");
+
+  createdES[0].emit("delta", {{ delta: "主人你看，", stage: "streaming" }});
+  assert.ok(pendingNodeBefore.className.includes("is-streaming"));
+  assert.ok(pendingNodeBefore.innerHTML.includes("主人你看，"));
+  assert.ok(pendingNodeBefore.innerHTML.includes("salon-stream-cursor"));
+
+  createdES[0].emit("delta", {{ delta: "那个“来”字把月亮写活啦！", stage: "streaming" }});
+  assert.strictEqual(elMap.salonMessagesList.children[1], pendingNodeBefore);
+  assert.ok(pendingNodeBefore.innerHTML.includes("主人你看，那个“来”字把月亮写活啦！"));
+
+  createdES[0].emit("done", {{
+    job_id: "job_sse_1",
+    poem_id: "poem_01",
+    messages: [
+      {{ role: "user", content: "明月来相照妙在哪里？" }},
+      {{ role: "assistant", content: "主人你看，那个“来”字把月亮写活啦！" }}
+    ],
+    memory_count: 2
+  }});
+  assert.strictEqual(createdES[0].closed, true, "EventSource should close on done");
+  assert.strictEqual(ctrl.isBusy, false);
+  assert.strictEqual(elMap.salonMemoryCount.textContent, "2");
+  const finalMsgs = elMap.salonMessagesList.children.filter(c => c.className.includes("salon-msg"));
+  assert.strictEqual(finalMsgs.length, 2);
+  assert.ok(!finalMsgs[1].className.includes("is-pending"));
+  assert.ok(!finalMsgs[1].innerHTML.includes("salon-stream-cursor"));
+
+  // 场景 2：SSE 传输层断线 -> 自动关闭并无缝降级到轮询，轮询里 live_text 照常更新直至 done
+  scenario = "sse_fallback";
+  pollCalls = 0;
+  ctrl.messages = [];
+  elMap.salonInput.value = "这句如何？";
+  await ctrl.sendChat();
+  assert.strictEqual(createdES.length, 2);
+  createdES[1].emit("error"); // 无 data，模拟断连
+  assert.strictEqual(createdES[1].closed, true);
+  await wait(22);
+  const midPending = elMap.salonMessagesList.children.find(c => c.className.includes("is-pending"));
+  assert.ok(midPending && midPending.innerHTML.includes("轮询接力吐出前半句"));
+  await wait(45);
+  assert.strictEqual(ctrl.isBusy, false);
+  assert.strictEqual(ctrl.messages.length, 2);
+  assert.ok(ctrl.messages[1].content.includes("再补上后半句"));
+
+  // 场景 3：SSE 服务端显式错误事件 -> 恢复草稿与原消息
+  scenario = "sse_server_err";
+  ctrl.messages = [{{ role: "user", content: "旧话" }}];
+  elMap.salonInput.value = "没发出去的新话";
+  await ctrl.sendChat();
+  assert.strictEqual(createdES.length, 3);
+  createdES[2].emit("error", {{ message: "诗斋分身暂时打盹了" }});
+  assert.strictEqual(createdES[2].closed, true);
+  assert.strictEqual(ctrl.isBusy, false);
+  assert.strictEqual(elMap.salonInput.value, "没发出去的新话");
+  assert.strictEqual(ctrl.messages.length, 1);
+
+  // 场景 4：流式中切诗 -> 立即关闭当前 EventSource
+  scenario = "sse_ok";
+  elMap.salonInput.value = "换诗前发一条";
+  await ctrl.sendChat();
+  const activeEs = createdES[3];
+  assert.strictEqual(activeEs.closed, false);
+  scenario = "init_idle";
+  ctrl.onPoemChanged({{ id: "poem_02", dynasty: "北宋", author: "苏轼", title: "定风波" }});
+  assert.strictEqual(activeEs.closed, true, "switching poems must close active EventSource");
+
+  console.log("SALON_SSE_STREAMING_JS_OK");
+}})();
+"""
+        proc = subprocess.run(
+            [node_bin, "-e", script],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        self.assertEqual(proc.returncode, 0, f"Node SSE streaming test failed:\nSTDOUT: {proc.stdout}\nSTDERR: {proc.stderr}")
+        self.assertIn("SALON_SSE_STREAMING_JS_OK", proc.stdout)
 
 
 if __name__ == "__main__":

@@ -1282,12 +1282,17 @@
     return str.length > 16 ? str.slice(0, 16) : str;
   }
 
-  function renderSalonMessageParagraphs(text) {
+  function renderSalonMessageParagraphs(text, options = {}) {
+    const showCursor = Boolean(options && options.streaming);
+    const cursorHtml = showCursor ? '<span class="salon-stream-cursor" aria-hidden="true"></span>' : "";
     const raw = String(text || "").replace(/\r\n/g, "\n").trim();
-    if (!raw) return '<p class="salon-msg-p"></p>';
+    if (!raw) return `<p class="salon-msg-p">${cursorHtml}</p>`;
     const lines = raw.split(/\n+/).map(line => line.trim()).filter(Boolean);
-    if (lines.length === 0) return `<p class="salon-msg-p">${escapeHtml(raw)}</p>`;
-    return lines.map(line => `<p class="salon-msg-p">${escapeHtml(line)}</p>`).join("");
+    if (lines.length === 0) return `<p class="salon-msg-p">${escapeHtml(raw)}${cursorHtml}</p>`;
+    return lines.map((line, idx) => {
+      const suffix = (idx === lines.length - 1) ? cursorHtml : "";
+      return `<p class="salon-msg-p">${escapeHtml(line)}${suffix}</p>`;
+    }).join("");
   }
 
   class SalonController {
@@ -1316,10 +1321,19 @@
       this._loadSeq = 0;
       this._activeLoadedPoemId = null;
       this._pollTimer = null;
+      this._slowHintTimer = null;
+      this._eventSource = null;
+      this._streamingArticle = null;
       this._pollSeq = 0;
+      this.EventSourceCtor = Object.prototype.hasOwnProperty.call(options, "EventSource")
+        ? options.EventSource
+        : (typeof EventSource === "function" ? EventSource : null);
+      this.streamBaseUrl = typeof options.streamBaseUrl === "string" && options.streamBaseUrl
+        ? options.streamBaseUrl
+        : "/api/poetry/salon/stream";
       this.pollIntervalMs = typeof options.pollIntervalMs === "number" && options.pollIntervalMs > 0
         ? options.pollIntervalMs
-        : 2000;
+        : 350;
       this.slowHintDelayMs = typeof options.slowHintDelayMs === "number" && options.slowHintDelayMs >= 0
         ? options.slowHintDelayMs
         : 18000;
@@ -1335,6 +1349,16 @@
       if (this._pollTimer) {
         clearTimeout(this._pollTimer);
         this._pollTimer = null;
+      }
+      if (this._slowHintTimer) {
+        clearTimeout(this._slowHintTimer);
+        this._slowHintTimer = null;
+      }
+      if (this._eventSource) {
+        try {
+          this._eventSource.close();
+        } catch (e) {}
+        this._eventSource = null;
       }
     }
 
@@ -1437,27 +1461,306 @@
         const pendingText = mode === "opening"
           ? "Argon 正在烹茶展卷……"
           : "Argon 正在细品字句……";
+        const initialLiveText = typeof data.live_text === "string" ? data.live_text : "";
+        const initialThought = typeof data.live_thought_summary === "string" ? data.live_thought_summary : "";
+        const initialStage = typeof data.live_stage === "string" ? data.live_stage : "connecting";
         this.setBusy(true, mode);
-        this.renderMessages([{
-          role: "assistant",
-          content: pendingText,
-          timestamp: "",
-          pending: true
-        }]);
-        this.pollUntilDone({
+        this.renderMessages([this.buildPendingMessage({
+          liveText: initialLiveText,
+          thoughtSummary: initialThought,
+          stage: initialStage,
+          fallbackText: pendingText
+        })]);
+        this.subscribeToJob({
           poemId,
           jobId: data.job_id || "",
+          streamToken: data.stream_token || "",
           mode,
           prevMessages: this.messages.slice(),
           draftSnapshot: "",
           fromLoadThread: true,
           pendingText,
-          slowPendingText: "Argon 正在翻检诗卷细品字句，请稍候片刻……"
+          slowPendingText: "Argon 正在翻检诗卷细品字句，请稍候片刻……",
+          initialLiveText,
+          initialThought,
+          initialStage
         });
         return;
       }
 
       this.renderMessages();
+    }
+
+    buildPendingMessage(state) {
+      const s = state || {};
+      const liveText = typeof s.liveText === "string" ? s.liveText : "";
+      const thoughtSummary = typeof s.thoughtSummary === "string" ? s.thoughtSummary.trim() : "";
+      const fallbackText = s.fallbackText || "Argon 正在细品字句……";
+      const hasLiveText = liveText.trim().length > 0;
+      return {
+        role: "assistant",
+        content: hasLiveText ? liveText : fallbackText,
+        thoughtSummary,
+        stage: s.stage || (hasLiveText ? "streaming" : (thoughtSummary ? "thinking" : "connecting")),
+        streaming: hasLiveText,
+        timestamp: "",
+        pending: true
+      };
+    }
+
+    buildArticleInnerHtml(msg, isUser) {
+      const isPending = Boolean(msg.pending);
+      const isStreaming = Boolean(msg.streaming);
+      const thoughtSummary = typeof msg.thoughtSummary === "string" ? msg.thoughtSummary.trim() : "";
+      const rawContent = msg.content ?? msg.text ?? msg.message ?? "";
+      const timeStr = formatSalonTimestamp(msg.timestamp || msg.created_at || msg.time);
+
+      const authorHtml = isUser
+        ? '<span class="salon-msg-author">主人</span>'
+        : '<span class="salon-msg-author"><span class="cinnabar-dot" aria-hidden="true"></span><span>Argon · 诗斋</span></span>';
+      const timeHtml = timeStr ? `<time class="salon-msg-time">${escapeHtml(timeStr)}</time>` : "";
+
+      let thoughtHtml = "";
+      if (isPending && !isUser && thoughtSummary) {
+        thoughtHtml = `
+          <div class="salon-thought-summary${isStreaming ? " is-settled" : ""}" role="status">
+            <span class="salon-thought-dot" aria-hidden="true"></span>
+            <span class="salon-thought-text">${escapeHtml(thoughtSummary)}</span>
+          </div>
+        `;
+      }
+
+      const showBody = !isPending || isStreaming || !thoughtSummary;
+      const bodyHtml = showBody
+        ? `<div class="salon-msg-body">${renderSalonMessageParagraphs(rawContent, { streaming: isStreaming })}</div>`
+        : "";
+
+      return `
+        <header class="salon-msg-meta">
+          ${authorHtml}
+          ${timeHtml}
+        </header>
+        ${thoughtHtml}
+        ${bodyHtml}
+      `;
+    }
+
+    isScrollNearBottom() {
+      if (!this.messagesList) return true;
+      const ch = Number(this.messagesList.clientHeight || 0);
+      if (!ch) return true;
+      const sh = Number(this.messagesList.scrollHeight || 0);
+      const st = Number(this.messagesList.scrollTop || 0);
+      return (sh - st - ch) <= 72;
+    }
+
+    upsertPendingArticle(pendingState) {
+      if (!this.messagesList) return;
+      const pendingMsg = this.buildPendingMessage(pendingState);
+      const shouldScroll = this.isScrollNearBottom();
+      const targetClass = `salon-msg is-assistant is-pending${pendingMsg.streaming ? " is-streaming" : ""}${pendingMsg.thoughtSummary && !pendingMsg.streaming ? " is-thinking" : ""}`;
+
+      const hasMounted = this._streamingArticle &&
+        (!Array.isArray(this.messagesList.children) || this.messagesList.children.includes(this._streamingArticle));
+
+      if (!hasMounted) {
+        this.renderMessages([pendingMsg]);
+        return;
+      }
+
+      this._streamingArticle.className = targetClass;
+      this._streamingArticle.innerHTML = this.buildArticleInnerHtml(pendingMsg, false);
+      if (shouldScroll) {
+        this.messagesList.scrollTop = this.messagesList.scrollHeight;
+      }
+    }
+
+    subscribeToJob(opts) {
+      const {
+        poemId,
+        jobId = "",
+        streamToken = "",
+        mode = "chat",
+        prevMessages = [],
+        draftSnapshot = "",
+        fromLoadThread = false,
+        pendingText = "Argon 正在细品字句……",
+        slowPendingText = "Argon 正在翻检诗卷细品字句，请稍候片刻……",
+        initialLiveText = "",
+        initialThought = "",
+        initialStage = "connecting"
+      } = opts || {};
+
+      if (!streamToken || !jobId || typeof this.EventSourceCtor !== "function") {
+        this.pollUntilDone({
+          poemId,
+          jobId,
+          mode,
+          prevMessages,
+          draftSnapshot,
+          fromLoadThread,
+          pendingText,
+          slowPendingText,
+          initialLiveText,
+          initialThought,
+          initialStage
+        });
+        return;
+      }
+
+      this.clearPolling();
+      const subSeq = this._pollSeq;
+      const startedAt = Date.now();
+      let liveText = initialLiveText;
+      let thoughtSummary = initialThought;
+      let stage = initialStage;
+      let slowHintApplied = false;
+      let settled = false;
+
+      const isActive = () => (
+        !settled &&
+        this._pollSeq === subSeq &&
+        this.currentPoem &&
+        this.currentPoem.id === poemId
+      );
+
+      const renderLive = () => {
+        this.upsertPendingArticle({
+          liveText,
+          thoughtSummary,
+          stage,
+          fallbackText: slowHintApplied ? slowPendingText : pendingText
+        });
+      };
+
+      const finishSuccess = (serverMsgs, memoryCount) => {
+        if (!isActive()) return;
+        settled = true;
+        this.clearPolling();
+        this.messages = Array.isArray(serverMsgs) ? serverMsgs.slice() : this.messages;
+        if (typeof memoryCount === "number") {
+          this.memoryCount = memoryCount;
+        }
+        this.upstreamOffline = false;
+        this.updateMemoryBadge();
+        this.renderMessages();
+        this.setBusy(false, mode);
+      };
+
+      const finishFailure = (errMsg, serverMessages = null) => {
+        if (!isActive()) return;
+        settled = true;
+        this.clearPolling();
+        if (fromLoadThread && Array.isArray(serverMessages)) {
+          this.messages = serverMessages;
+          this.renderMessages();
+        } else {
+          this.messages = prevMessages.slice();
+          this.renderMessages();
+          if (mode === "chat" && this.inputEl) {
+            this.inputEl.value = draftSnapshot;
+            this.inputEl.focus();
+          }
+        }
+        showToast(errMsg || "诗斋茶炉暂未生火，请稍后再试");
+        this.setBusy(false, mode);
+      };
+
+      const fallbackToPolling = () => {
+        if (!isActive()) return;
+        settled = true;
+        this.pollUntilDone({
+          poemId,
+          jobId,
+          mode,
+          prevMessages,
+          draftSnapshot,
+          fromLoadThread,
+          pendingText,
+          slowPendingText,
+          initialLiveText: liveText,
+          initialThought: thoughtSummary,
+          initialStage: stage,
+          startedAtOverride: startedAt
+        });
+      };
+
+      const remainingSlow = Math.max(0, this.slowHintDelayMs - (Date.now() - startedAt));
+      this._slowHintTimer = setTimeout(() => {
+        if (!isActive()) return;
+        if (!liveText && !thoughtSummary) {
+          slowHintApplied = true;
+          renderLive();
+        }
+      }, remainingSlow);
+
+      const streamUrl = `${this.streamBaseUrl}?poem_id=${encodeURIComponent(poemId)}&job_id=${encodeURIComponent(jobId)}&token=${encodeURIComponent(streamToken)}`;
+      let es = null;
+      try {
+        es = new this.EventSourceCtor(streamUrl);
+      } catch (e) {
+        fallbackToPolling();
+        return;
+      }
+      this._eventSource = es;
+
+      const parseEvtData = ev => {
+        if (!ev || typeof ev.data !== "string" || !ev.data) return null;
+        try {
+          return JSON.parse(ev.data);
+        } catch (e) {
+          return null;
+        }
+      };
+
+      es.addEventListener("state", ev => {
+        if (!isActive()) return;
+        const payload = parseEvtData(ev);
+        if (!payload) return;
+        if (typeof payload.live_text === "string") liveText = payload.live_text;
+        if (typeof payload.thought_summary === "string") thoughtSummary = payload.thought_summary;
+        if (typeof payload.stage === "string") stage = payload.stage;
+        renderLive();
+      });
+
+      es.addEventListener("thought", ev => {
+        if (!isActive()) return;
+        const payload = parseEvtData(ev);
+        if (!payload) return;
+        if (typeof payload.thought_summary === "string") thoughtSummary = payload.thought_summary;
+        if (typeof payload.stage === "string") stage = payload.stage;
+        renderLive();
+      });
+
+      es.addEventListener("delta", ev => {
+        if (!isActive()) return;
+        const payload = parseEvtData(ev);
+        if (!payload || typeof payload.delta !== "string") return;
+        liveText += payload.delta;
+        stage = payload.stage || "streaming";
+        renderLive();
+      });
+
+      es.addEventListener("done", ev => {
+        if (!isActive()) return;
+        const payload = parseEvtData(ev);
+        if (payload && Array.isArray(payload.messages)) {
+          finishSuccess(payload.messages, payload.memory_count);
+          return;
+        }
+        fallbackToPolling();
+      });
+
+      es.addEventListener("error", ev => {
+        if (!isActive()) return;
+        const payload = parseEvtData(ev);
+        if (payload && payload.message) {
+          finishFailure(payload.message);
+          return;
+        }
+        // 连接级异常（断网、代理断开、token 过期等）：静默无缝降级至 /salon/thread 轮询兜底
+        fallbackToPolling();
+      });
     }
 
     pollUntilDone(opts) {
@@ -1469,14 +1772,21 @@
         draftSnapshot = "",
         fromLoadThread = false,
         pendingText = "Argon 正在细品字句……",
-        slowPendingText = "Argon 正在翻检诗卷细品字句，请稍候片刻……"
+        slowPendingText = "Argon 正在翻检诗卷细品字句，请稍候片刻……",
+        initialLiveText = "",
+        initialThought = "",
+        initialStage = "connecting",
+        startedAtOverride = 0
       } = opts || {};
 
       this.clearPolling();
       const pollSeq = this._pollSeq;
-      const startedAt = Date.now();
+      const startedAt = startedAtOverride > 0 ? startedAtOverride : Date.now();
       let consecutiveErrors = 0;
       let slowHintApplied = false;
+      let lastLiveText = initialLiveText;
+      let lastThought = initialThought;
+      let lastStage = initialStage;
 
       const restoreOnFailure = (errMsg, serverMessages = null) => {
         if (this._pollSeq !== pollSeq || !this.currentPoem || this.currentPoem.id !== poemId) {
@@ -1542,18 +1852,37 @@
           if (hasNewMsg) {
             this.messages = latestMsgs;
           }
-          let needRerender = hasNewMsg;
-          if (!slowHintApplied && Date.now() - startedAt >= this.slowHintDelayMs) {
+          const nextLiveText = typeof threadData.live_text === "string" ? threadData.live_text : lastLiveText;
+          const nextThought = typeof threadData.live_thought_summary === "string"
+            ? threadData.live_thought_summary
+            : lastThought;
+          const nextStage = typeof threadData.live_stage === "string" ? threadData.live_stage : lastStage;
+
+          const liveChanged = nextLiveText !== lastLiveText || nextThought !== lastThought || nextStage !== lastStage;
+          lastLiveText = nextLiveText;
+          lastThought = nextThought;
+          lastStage = nextStage;
+
+          let slowJustApplied = false;
+          if (!slowHintApplied && !lastLiveText && !lastThought && Date.now() - startedAt >= this.slowHintDelayMs) {
             slowHintApplied = true;
-            needRerender = true;
+            slowJustApplied = true;
           }
-          if (needRerender) {
-            this.renderMessages([{
-              role: "assistant",
-              content: slowHintApplied ? slowPendingText : pendingText,
-              timestamp: "",
-              pending: true
-            }]);
+
+          if (hasNewMsg) {
+            this.renderMessages([this.buildPendingMessage({
+              liveText: lastLiveText,
+              thoughtSummary: lastThought,
+              stage: lastStage,
+              fallbackText: slowHintApplied ? slowPendingText : pendingText
+            })]);
+          } else if (liveChanged || slowJustApplied) {
+            this.upsertPendingArticle({
+              liveText: lastLiveText,
+              thoughtSummary: lastThought,
+              stage: lastStage,
+              fallbackText: slowHintApplied ? slowPendingText : pendingText
+            });
           }
           scheduleNext();
           return;
@@ -1640,6 +1969,7 @@
 
     renderMessages(extraMessages = []) {
       if (!this.messagesList) return;
+      this._streamingArticle = null;
       Array.from(this.messagesList.querySelectorAll(".salon-msg, .salon-offline-note")).forEach(el => el.remove());
 
       const list = this.messages.concat(extraMessages);
@@ -1665,25 +1995,16 @@
         const rawRole = String(msg.role || "assistant").toLowerCase();
         const isUser = rawRole === "user" || rawRole === "master";
         const isPending = Boolean(msg.pending);
-        const rawContent = msg.content ?? msg.text ?? msg.message ?? "";
-        const timeStr = formatSalonTimestamp(msg.timestamp || msg.created_at || msg.time);
+        const isStreaming = Boolean(msg.streaming);
+        const hasThoughtOnly = isPending && !isStreaming && Boolean(msg.thoughtSummary);
 
         const article = document.createElement("article");
-        article.className = `salon-msg ${isUser ? "is-user" : "is-assistant"}${isPending ? " is-pending" : ""}`;
-
-        const authorHtml = isUser
-          ? '<span class="salon-msg-author">主人</span>'
-          : '<span class="salon-msg-author"><span class="cinnabar-dot" aria-hidden="true"></span><span>Argon · 诗斋</span></span>';
-        const timeHtml = timeStr ? `<time class="salon-msg-time">${escapeHtml(timeStr)}</time>` : "";
-
-        article.innerHTML = `
-          <header class="salon-msg-meta">
-            ${authorHtml}
-            ${timeHtml}
-          </header>
-          <div class="salon-msg-body">${renderSalonMessageParagraphs(rawContent)}</div>
-        `;
+        article.className = `salon-msg ${isUser ? "is-user" : "is-assistant"}${isPending ? " is-pending" : ""}${isStreaming ? " is-streaming" : ""}${hasThoughtOnly ? " is-thinking" : ""}`;
+        article.innerHTML = this.buildArticleInnerHtml(msg, isUser);
         this.messagesList.appendChild(article);
+        if (isPending && !isUser) {
+          this._streamingArticle = article;
+        }
       });
 
       this.messagesList.scrollTop = this.messagesList.scrollHeight;
@@ -1694,12 +2015,9 @@
       const targetPoemId = this.currentPoem.id;
       const prevMessages = this.messages.slice();
       const pendingOpeningText = "Argon 正在烹茶展卷……";
-      const pendingOpening = {
-        role: "assistant",
-        content: pendingOpeningText,
-        timestamp: "",
-        pending: true
-      };
+      const pendingOpening = this.buildPendingMessage({
+        fallbackText: pendingOpeningText
+      });
 
       this.clearPolling();
       this.setBusy(true, "opening");
@@ -1723,15 +2041,27 @@
           if (acceptedMsgs.length) {
             this.messages = acceptedMsgs;
           }
-          this.renderMessages([pendingOpening]);
-          this.pollUntilDone({
+          const initialLiveText = typeof data.live_text === "string" ? data.live_text : "";
+          const initialThought = typeof data.live_thought_summary === "string" ? data.live_thought_summary : "";
+          const initialStage = typeof data.live_stage === "string" ? data.live_stage : "connecting";
+          this.renderMessages([this.buildPendingMessage({
+            liveText: initialLiveText,
+            thoughtSummary: initialThought,
+            stage: initialStage,
+            fallbackText: pendingOpeningText
+          })]);
+          this.subscribeToJob({
             poemId: targetPoemId,
             jobId: data.job_id || "",
+            streamToken: data.stream_token || "",
             mode: "opening",
             prevMessages,
             draftSnapshot: "",
             pendingText: pendingOpeningText,
-            slowPendingText: "Argon 正在翻检诗卷细品字句，请稍候片刻……"
+            slowPendingText: "Argon 正在翻检诗卷细品字句，请稍候片刻……",
+            initialLiveText,
+            initialThought,
+            initialStage
           });
           return;
         }
@@ -1776,12 +2106,9 @@
         timestamp: new Date().toISOString()
       };
       const pendingText = "Argon 正在细品字句……";
-      const pendingAssistant = {
-        role: "assistant",
-        content: pendingText,
-        timestamp: "",
-        pending: true
-      };
+      const pendingAssistant = this.buildPendingMessage({
+        fallbackText: pendingText
+      });
       this.messages = prevMessages.concat([optimisticUser]);
       this.renderMessages([pendingAssistant]);
 
@@ -1802,15 +2129,27 @@
         if (data && (data.status === "accepted" || data.pending === true)) {
           const acceptedMsgs = this.extractMessagesList(data);
           this.messages = acceptedMsgs.length ? acceptedMsgs : prevMessages.concat([optimisticUser]);
-          this.renderMessages([pendingAssistant]);
-          this.pollUntilDone({
+          const initialLiveText = typeof data.live_text === "string" ? data.live_text : "";
+          const initialThought = typeof data.live_thought_summary === "string" ? data.live_thought_summary : "";
+          const initialStage = typeof data.live_stage === "string" ? data.live_stage : "connecting";
+          this.renderMessages([this.buildPendingMessage({
+            liveText: initialLiveText,
+            thoughtSummary: initialThought,
+            stage: initialStage,
+            fallbackText: pendingText
+          })]);
+          this.subscribeToJob({
             poemId: targetPoemId,
             jobId: data.job_id || "",
+            streamToken: data.stream_token || "",
             mode: "chat",
             prevMessages,
             draftSnapshot,
             pendingText,
-            slowPendingText: "Argon 正在翻检诗卷细品字句，请稍候片刻……"
+            slowPendingText: "Argon 正在翻检诗卷细品字句，请稍候片刻……",
+            initialLiveText,
+            initialThought,
+            initialStage
           });
           return;
         }

@@ -5,7 +5,7 @@
 
 {% block extra_head %}
 <meta name="csrf-token" content="{{ csrf_token() }}">
-<link rel="stylesheet" href="{{ url_for('static', filename='css/poetry.css') }}?v=20261201-meter">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/poetry.css') }}?v=20261206-stream">
 {% endblock %}
 
 {% block site_header %}
@@ -376,5 +376,5 @@
 {% endblock %}
 
 {% block extra_scripts %}
-<script src="{{ url_for('static', filename='js/poetry.js') }}?v=20261201-meter"></script>
+<script src="{{ url_for('static', filename='js/poetry.js') }}?v=20261206-stream"></script>
 {% endblock %}
