@@ -5,6 +5,8 @@ from html.parser import HTMLParser
 import os
 import posixpath
 import re
+import shutil
+import tempfile
 from urllib.parse import unquote, urldefrag, urlparse
 import xml.etree.ElementTree as ET
 import zipfile
@@ -1010,3 +1012,286 @@ def read_epub_asset(file_path, asset_rel_path):
         return payload, mimetype, ext == ".svg"
     finally:
         zf.close()
+
+
+_TEXT_BLOCK_TAGS = frozenset({
+    "p", "h1", "h2", "h3", "h4", "h5", "h6",
+    "blockquote", "pre", "figure", "figcaption",
+    "li", "dt", "dd", "div", "section", "article",
+    "aside", "header", "footer", "table",
+})
+
+
+class _PlainTextExtractor(HTMLParser):
+    """从 EPUB 章节 XHTML/HTML 提取干净纯文本，忽略样式/脚本/SVG/媒体标签。"""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.parts = []
+        self.first_heading = ""
+        self._drop_depth = 0
+        self._svg_depth = 0
+        self._pre_depth = 0
+        self._has_body_tag = False
+        self._in_body = False
+        self._open_stack = []
+        self._heading_capture_tag = None
+        self._heading_buffer = []
+
+    def handle_startendtag(self, tag, attrs):
+        tag_lower = tag.lower()
+        self.handle_starttag(tag, attrs)
+        if tag_lower not in VOID_TAGS:
+            self.handle_endtag(tag)
+
+    def handle_starttag(self, tag, attrs):
+        tag_lower = tag.lower()
+        if tag_lower == "body":
+            self._has_body_tag = True
+            self._in_body = True
+            return
+
+        if tag_lower in DROP_SUBTREE_TAGS:
+            if tag_lower not in VOID_TAGS:
+                self._drop_depth += 1
+            return
+
+        if self._drop_depth > 0:
+            return
+
+        if tag_lower == "svg":
+            self._svg_depth += 1
+            return
+
+        if self._svg_depth > 0:
+            return
+
+        if tag_lower == "br":
+            self.parts.append("\n")
+            return
+        if tag_lower == "hr":
+            self.parts.append("\n\n")
+            return
+        if tag_lower == "tr":
+            self.parts.append("\n")
+        elif tag_lower in _TEXT_BLOCK_TAGS:
+            self.parts.append("\n\n")
+
+        if tag_lower == "pre":
+            self._pre_depth += 1
+
+        if tag_lower not in VOID_TAGS:
+            self._open_stack.append(tag_lower)
+            if not self.first_heading and tag_lower in ("h1", "h2", "h3") and self._heading_capture_tag is None:
+                self._heading_capture_tag = tag_lower
+                self._heading_buffer = []
+
+    def handle_endtag(self, tag):
+        tag_lower = tag.lower()
+        if tag_lower == "body":
+            self._in_body = False
+            return
+
+        if tag_lower in DROP_SUBTREE_TAGS:
+            if tag_lower not in VOID_TAGS and self._drop_depth > 0:
+                self._drop_depth -= 1
+            return
+
+        if self._drop_depth > 0:
+            return
+
+        if tag_lower == "svg":
+            if self._svg_depth > 0:
+                self._svg_depth -= 1
+            return
+
+        if self._svg_depth > 0:
+            return
+
+        if tag_lower in VOID_TAGS:
+            return
+
+        match_idx = None
+        for idx in range(len(self._open_stack) - 1, -1, -1):
+            if self._open_stack[idx] == tag_lower:
+                match_idx = idx
+                break
+        if match_idx is None:
+            return
+
+        while len(self._open_stack) > match_idx:
+            open_tag = self._open_stack.pop()
+            if open_tag == "pre" and self._pre_depth > 0:
+                self._pre_depth -= 1
+            if self._heading_capture_tag == open_tag:
+                candidate = _RE_WHITESPACE.sub(" ", "".join(self._heading_buffer)).strip()
+                if candidate and not self.first_heading:
+                    self.first_heading = candidate
+                self._heading_capture_tag = None
+                self._heading_buffer = []
+            if open_tag in _TEXT_BLOCK_TAGS:
+                self.parts.append("\n\n")
+            elif open_tag == "tr":
+                self.parts.append("\n")
+            elif open_tag in ("td", "th"):
+                self.parts.append(" ")
+
+    def handle_data(self, data):
+        if self._drop_depth > 0 or self._svg_depth > 0:
+            return
+        if self._has_body_tag and not self._in_body and not self._open_stack:
+            return
+        if not data:
+            return
+        if self._heading_capture_tag is not None:
+            self._heading_buffer.append(data)
+        if self._pre_depth > 0:
+            self.parts.append(data.replace("\r\n", "\n").replace("\r", "\n"))
+        else:
+            self.parts.append(_RE_WHITESPACE.sub(" ", data))
+
+    def get_text(self):
+        raw = "".join(self.parts).replace("\r\n", "\n").replace("\r", "\n")
+        paragraphs = []
+        blank_pending = False
+        for line in raw.split("\n"):
+            cleaned = line.strip()
+            if not cleaned:
+                if paragraphs:
+                    blank_pending = True
+                continue
+            if blank_pending and paragraphs:
+                paragraphs.append("")
+            paragraphs.append(cleaned)
+            blank_pending = False
+        return "\n".join(paragraphs).strip()
+
+
+def build_toc_preview(index_text, max_lines=40, max_chars=2500):
+    """截取 INDEX.md 前部摘要用于伴读首轮注入。"""
+    if not index_text:
+        return ""
+    lines = str(index_text).replace("\r\n", "\n").split("\n")[:max_lines]
+    preview = "\n".join(lines).strip()
+    if len(preview) > max_chars:
+        preview = preview[:max_chars].rstrip()
+    return preview
+
+
+def _atomic_replace_dir(tmp_dir, target_dir):
+    """将临时目录原子替换至目标目录（兼容 Windows 已存在目标目录场景）。"""
+    abs_target = os.path.abspath(target_dir)
+    parent_dir = os.path.dirname(abs_target)
+    backup_dir = None
+    try:
+        if os.path.exists(abs_target):
+            backup_dir = tempfile.mkdtemp(prefix=".text_bundle_old_", dir=parent_dir)
+            shutil.rmtree(backup_dir, ignore_errors=True)
+            os.replace(abs_target, backup_dir)
+        os.replace(tmp_dir, abs_target)
+    except Exception:
+        if backup_dir and os.path.exists(backup_dir) and not os.path.exists(abs_target):
+            try:
+                os.replace(backup_dir, abs_target)
+            except OSError:
+                pass
+        raise
+    finally:
+        if backup_dir and os.path.exists(backup_dir):
+            shutil.rmtree(backup_dir, ignore_errors=True)
+
+
+def export_epub_text_bundle(epub_path, target_dir, book_title="", book_author="", toc=None):
+    """仅提取 EPUB 各 spine 章节的纯文本与 INDEX.md 索引目录（不解压图片/字体/CSS）。"""
+    abs_target = os.path.abspath(target_dir)
+    parent_dir = os.path.dirname(abs_target)
+    os.makedirs(parent_dir, exist_ok=True)
+
+    zf, entry_map = _open_epub_zip(epub_path)
+    text_tracker = [0]
+    chapters_data = []
+    try:
+        parsed_opf = _parse_opf_and_spine(zf, entry_map, text_tracker)
+        if toc is None:
+            toc = _extract_toc(zf, entry_map, parsed_opf, text_tracker)
+
+        final_title = (book_title or "").strip() or (
+            parsed_opf["titles"][0] if parsed_opf["titles"] else clean_filename_title(epub_path)
+        )
+        final_author = (book_author or "").strip() or (
+            " / ".join(parsed_opf["creators"]) if parsed_opf["creators"] else ""
+        )
+
+        spine_paths = parsed_opf["spine_paths"]
+        for spine_index, chapter_path in enumerate(spine_paths):
+            chapter_bytes = _read_zip_entry(zf, entry_map, chapter_path, text_tracker=text_tracker)
+            chapter_html = _decode_text(chapter_bytes)
+
+            extractor = _PlainTextExtractor()
+            extractor.feed(chapter_html)
+            extractor.close()
+
+            body_text = extractor.get_text()
+            toc_title = next(
+                (entry["title"] for entry in toc if entry.get("spine_index") == spine_index and entry.get("title")),
+                "",
+            )
+            chapter_title = (toc_title or extractor.first_heading or f"第 {spine_index + 1} 节").strip()
+            char_count = len(_RE_WHITESPACE.sub("", body_text))
+            rel_path = f"chapters/{spine_index + 1:03d}.txt"
+            chapters_data.append({
+                "index": spine_index + 1,
+                "title": chapter_title,
+                "rel_path": rel_path,
+                "char_count": char_count,
+                "body_text": body_text,
+            })
+    finally:
+        zf.close()
+
+    total_chars = sum(item["char_count"] for item in chapters_data)
+    index_lines = [
+        f"# 《{final_title}》文本目录索引",
+        "",
+        f"- 书名：{final_title}",
+        f"- 作者：{final_author or '未知'}",
+        f"- 总章数：{len(chapters_data)}",
+        f"- 总字数：约 {total_chars} 字",
+        "",
+        "## 章节列表",
+        "",
+    ]
+    for item in chapters_data:
+        index_lines.append(
+            f"- [{item['index']:03d}] {item['title']} ({item['rel_path']}, 约 {item['char_count']} 字)"
+        )
+    index_content = "\n".join(index_lines).rstrip() + "\n"
+    toc_preview = build_toc_preview(index_content, max_lines=40, max_chars=2500)
+
+    tmp_dir = tempfile.mkdtemp(prefix=".text_bundle_tmp_", dir=parent_dir)
+    try:
+        chapters_dir = os.path.join(tmp_dir, "chapters")
+        os.makedirs(chapters_dir, exist_ok=True)
+        for item in chapters_data:
+            chapter_file = os.path.join(tmp_dir, item["rel_path"].replace("/", os.sep))
+            header = f"# 第 {item['index']} 节 · {item['title']}\n\n"
+            file_content = f"{header}{item['body_text']}\n" if item["body_text"] else header
+            with open(chapter_file, "w", encoding="utf-8", newline="\n") as handle:
+                handle.write(file_content)
+
+        index_file = os.path.join(tmp_dir, "INDEX.md")
+        with open(index_file, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(index_content)
+
+        _atomic_replace_dir(tmp_dir, abs_target)
+    except Exception:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        raise
+
+    return {
+        "text_dir": abs_target,
+        "index_path": os.path.abspath(os.path.join(abs_target, "INDEX.md")),
+        "chapter_count": len(chapters_data),
+        "total_chars": total_chars,
+        "toc_preview": toc_preview,
+    }

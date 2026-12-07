@@ -5,11 +5,17 @@ import hashlib
 import logging
 import os
 import secrets
+import shutil
 import tempfile
 from zoneinfo import ZoneInfo
 
 import app as app_package
-from app.study_epub import EpubError, validate_and_inspect_epub
+from app.study_epub import (
+    EpubError,
+    build_toc_preview,
+    export_epub_text_bundle,
+    validate_and_inspect_epub,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -114,6 +120,11 @@ def _atomic_write_bytes(target_path, payload):
         raise
 
 
+def book_text_dir(books_dir, book_id):
+    """返回指定书籍的纯文本伴读目录路径 (<book_id>.text)。"""
+    return os.path.join(books_dir, f"{book_id}.text")
+
+
 def _remove_file_quietly(path):
     if not path:
         return
@@ -196,6 +207,7 @@ class StudyStore:
         fd, tmp_epub_path = tempfile.mkstemp(prefix=".epub_inspect_", suffix=".epub", dir=books_dir)
         epub_target_path = None
         cover_target_path = None
+        text_target_dir = None
         try:
             with os.fdopen(fd, "wb") as handle:
                 handle.write(file_bytes)
@@ -233,6 +245,15 @@ class StudyStore:
 
             toc = inspected["toc"]
             first_chapter_title = toc[0]["title"] if toc else "第 1 节"
+
+            text_target_dir = book_text_dir(books_dir, book_id)
+            export_epub_text_bundle(
+                epub_target_path,
+                text_target_dir,
+                book_title=final_title,
+                book_author=final_author,
+                toc=toc,
+            )
 
             record = {
                 "id": book_id,
@@ -272,6 +293,8 @@ class StudyStore:
             _remove_file_quietly(tmp_epub_path)
             _remove_file_quietly(epub_target_path)
             _remove_file_quietly(cover_target_path)
+            if text_target_dir:
+                shutil.rmtree(text_target_dir, ignore_errors=True)
             raise
 
     def get_book(self, book_id, include_toc=True):
@@ -352,6 +375,34 @@ class StudyStore:
             _remove_file_quietly(os.path.join(books_dir, epub_filename))
             if cover_filename:
                 _remove_file_quietly(os.path.join(books_dir, cover_filename))
+            shutil.rmtree(book_text_dir(books_dir, book_id), ignore_errors=True)
+
+    def ensure_book_text_bundle(self, books_dir, book_id):
+        """确保书籍纯文本分章目录存在（对历史旧书自动懒生成一次），并返回索引摘要。"""
+        row = self._find_book_row(book_id)
+        if row is None:
+            raise BookNotFoundError("指定的电子书不存在。")
+
+        target_dir = book_text_dir(books_dir, book_id)
+        index_path = os.path.join(target_dir, "INDEX.md")
+        if not os.path.isfile(index_path):
+            epub_filename = row.get("epub_filename") or f"{book_id}.epub"
+            epub_path = os.path.join(books_dir, epub_filename)
+            return export_epub_text_bundle(
+                epub_path,
+                target_dir,
+                book_title=row.get("title") or "",
+                book_author=row.get("author") or "",
+                toc=row.get("toc"),
+            )
+
+        with open(index_path, "r", encoding="utf-8") as handle:
+            index_content = handle.read()
+        return {
+            "text_dir": os.path.abspath(target_dir),
+            "index_path": os.path.abspath(index_path),
+            "toc_preview": build_toc_preview(index_content, max_lines=40, max_chars=2500),
+        }
 
     def save_progress(
         self,
@@ -735,3 +786,7 @@ def delete_bookmark(*args, store=None, **kwargs):
 
 def get_dashboard(*args, store=None, **kwargs):
     return (StudyStore(store) if store is not None else default_study_store).get_dashboard(*args, **kwargs)
+
+
+def ensure_book_text_bundle(*args, store=None, **kwargs):
+    return (StudyStore(store) if store is not None else default_study_store).ensure_book_text_bundle(*args, **kwargs)

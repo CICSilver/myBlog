@@ -235,5 +235,5 @@
 {% block extra_scripts %}
 <script id="study-initial-data" type="application/json">{{ (dashboard if dashboard is defined and dashboard else {}) | tojson }}</script>
 <script>window.STUDY_MAX_BOOK_MB = {{ max_book_mb | default(60) }};</script>
-<script src="{{ url_for('static', filename='js/study_shelf.js') }}?v=20261205"></script>
+<script src="{{ url_for('static', filename='js/study_shelf.js') }}?v=20261207-companion3"></script>
 {% endblock %}

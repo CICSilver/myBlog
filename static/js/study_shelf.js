@@ -425,12 +425,12 @@
     progWrap.appendChild(progTrack);
     body.appendChild(progWrap);
 
-    // 最近一条夹签
+    // 最近一条书签
     const latestBm = deskBook.latest_bookmark;
     if (latestBm && (latestBm.quote || latestBm.note)) {
       const quoteBox = el("blockquote", "desk-last-bookmark");
-      quoteBox.appendChild(el("b", "", "最近夹签"));
-      const qText = latestBm.quote ? `“${latestBm.quote}”` : latestBm.chapter_title || "已夹入书签";
+      quoteBox.appendChild(el("b", "", "最近书签"));
+      const qText = latestBm.quote ? `“${latestBm.quote}”` : latestBm.chapter_title || "已添加书签";
       quoteBox.appendChild(document.createTextNode(qText));
       if (latestBm.note) {
         quoteBox.appendChild(el("span", "bm-note-tag", `备注：${latestBm.note}`));
@@ -445,7 +445,7 @@
     actions.appendChild(readBtn);
 
     const bmCount = Number(deskBook.bookmark_count) || 0;
-    const bmBtn = el("a", "btn-ink-ghost", bmCount > 0 ? `翻看本书夹签 (${bmCount})` : "翻看本书夹签");
+    const bmBtn = el("a", "btn-ink-ghost", bmCount > 0 ? `查看本书书签 (${bmCount})` : "查看本书书签");
     bmBtn.href = getBookReadUrl(deskBook.id, "bookmarks");
     actions.appendChild(bmBtn);
 

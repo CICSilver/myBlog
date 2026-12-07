@@ -877,6 +877,13 @@ def _study_max_bytes():
     return int(current_app.config.get("BLOG_BOOK_MAX_BYTES", 60 * 1024 * 1024))
 
 
+STUDY_COMPANION_UPSTREAM = "http://127.0.0.1:8906"
+
+
+def _get_study_companion_upstream():
+    return str(current_app.config.get("STUDY_COMPANION_UPSTREAM", STUDY_COMPANION_UPSTREAM)).rstrip("/")
+
+
 def _study_error(message, status_code=400):
     return jsonify({"status": "error", "message": message}), status_code
 
@@ -1183,6 +1190,224 @@ def api_study_delete_bookmark(book_id, bookmark_id):
         return _study_error(str(exc), 404)
 
     return jsonify({"status": "success", "bookmarks": bookmarks}), 200
+
+
+def _ensure_companion_text_bundle(book_id):
+    try:
+        return study_store.ensure_book_text_bundle(_study_books_dir(), book_id)
+    except BookNotFoundError:
+        raise
+    except (EpubError, OSError):
+        return None
+
+
+def _sanitize_companion_quotes(raw_quotes):
+    if raw_quotes is None:
+        return []
+    if not isinstance(raw_quotes, list):
+        raise ValueError("quotes 参数必须为列表。")
+    cleaned = []
+    for item in raw_quotes[:6]:
+        if not isinstance(item, dict):
+            continue
+        raw_text = item.get("text")
+        if not isinstance(raw_text, str):
+            continue
+        text = raw_text.strip()
+        if not text:
+            continue
+        text = text[:1500]
+        raw_chap = item.get("chapter_title")
+        chapter_title = str(raw_chap).strip()[:120] if isinstance(raw_chap, str) else ""
+        try:
+            spine_index = int(item.get("spine_index", 0) or 0)
+        except (TypeError, ValueError):
+            spine_index = 0
+        try:
+            block_index = int(item.get("block_index", 0) or 0)
+        except (TypeError, ValueError):
+            block_index = 0
+        cleaned.append({
+            "text": text,
+            "chapter_title": chapter_title,
+            "spine_index": max(0, spine_index),
+            "block_index": max(0, block_index),
+        })
+    return cleaned
+
+
+def _sanitize_current_chapter(raw_chapter, book):
+    if raw_chapter is None:
+        return None
+    if not isinstance(raw_chapter, dict):
+        raise ValueError("current_chapter 参数必须为 JSON 对象。")
+    try:
+        spine_index = int(
+            raw_chapter.get("spine_index", book.get("current_spine_index", 0)) or 0
+        )
+    except (TypeError, ValueError):
+        spine_index = max(0, int(book.get("current_spine_index") or 0))
+    raw_title = raw_chapter.get("chapter_title")
+    chapter_title = (
+        str(raw_title).strip()[:120]
+        if isinstance(raw_title, str)
+        else str(book.get("current_chapter_title") or "").strip()[:120]
+    )
+    return {
+        "spine_index": max(0, spine_index),
+        "chapter_title": chapter_title,
+    }
+
+
+@main.route('/api/study/books/<string:book_id>/companion/thread', methods=['GET'])
+@login_required
+def api_study_companion_thread(book_id):
+    book = study_store.get_book(book_id, include_toc=False)
+    if book is None:
+        return _study_error("指定的电子书不存在。", 404)
+
+    try:
+        bundle = _ensure_companion_text_bundle(book_id)
+    except BookNotFoundError:
+        return _study_error("指定的电子书不存在。", 404)
+
+    params = {"book_id": book_id}
+    job_id = str(request.args.get("job_id") or "").strip()
+    if job_id:
+        params["job_id"] = job_id
+    warmup = str(request.args.get("warmup") or "").strip()
+    if warmup:
+        params["warmup"] = warmup
+
+    upstream = _get_study_companion_upstream()
+    target_url = f"{upstream}/companion/thread?{urllib.parse.urlencode(params)}"
+    req = urllib.request.Request(
+        target_url,
+        headers={"Accept": "application/json"},
+        method="GET",
+    )
+
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            raw_body = resp.read().decode("utf-8")
+            data = json.loads(raw_body)
+            if not isinstance(data, dict):
+                raise ValueError("invalid upstream json")
+            data["text_ready"] = bool(bundle)
+            response = jsonify(data)
+            response.headers["Cache-Control"] = "private, no-store"
+            return response, 200
+    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError, ValueError, TypeError):
+        response = jsonify({
+            "status": "success",
+            "book_id": book_id,
+            "messages": [],
+            "session_id": "",
+            "session_active": False,
+            "text_ready": bool(bundle),
+            "upstream_offline": True,
+        })
+        response.headers["Cache-Control"] = "private, no-store"
+        return response, 200
+
+
+@main.route('/api/study/books/<string:book_id>/companion/chat', methods=['POST'])
+@login_required
+def api_study_companion_chat(book_id):
+    validate_csrf_token()
+    book = study_store.get_book(book_id, include_toc=False)
+    if book is None:
+        return _study_error("指定的电子书不存在。", 404)
+
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return _study_error("请求数据必须是 JSON 对象。", 400)
+
+    raw_message = payload.get("message")
+    if raw_message is not None and not isinstance(raw_message, str):
+        return _study_error("提问内容格式无效。", 400)
+    cleaned_message = (raw_message or "").strip()
+    if len(cleaned_message) > 4000:
+        return _study_error("单次提问内容不能超过 4000 字。", 400)
+
+    try:
+        clean_quotes = _sanitize_companion_quotes(payload.get("quotes"))
+        clean_chapter = _sanitize_current_chapter(payload.get("current_chapter"), book)
+    except ValueError as exc:
+        return _study_error(str(exc), 400)
+
+    if not cleaned_message and not clean_quotes:
+        return _study_error("请先写下想法或引用正文片段。", 400)
+
+    try:
+        bundle = _ensure_companion_text_bundle(book_id)
+    except BookNotFoundError:
+        return _study_error("指定的电子书不存在。", 404)
+
+    forward_payload = {
+        "book": {
+            "id": book_id,
+            "title": book.get("title") or "",
+            "author": book.get("author") or "",
+            "chapter_count": int(book.get("chapter_count") or 0),
+            "total_chars": int(book.get("total_chars") or 0),
+            "text_dir": (bundle or {}).get("text_dir", ""),
+            "index_path": (bundle or {}).get("index_path", ""),
+            "toc_preview": (bundle or {}).get("toc_preview", ""),
+        },
+        "message": cleaned_message,
+        "quotes": clean_quotes,
+        "async": True,
+    }
+    if clean_chapter is not None:
+        forward_payload["current_chapter"] = clean_chapter
+
+    upstream = _get_study_companion_upstream()
+    req = urllib.request.Request(
+        f"{upstream}/companion/chat",
+        data=json.dumps(forward_payload, ensure_ascii=False).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json; charset=utf-8",
+            "Accept": "application/json",
+        },
+        method="POST",
+    )
+
+    try:
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            raw_body = resp.read().decode("utf-8")
+            data = json.loads(raw_body)
+            return jsonify(data), 200
+    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError, ValueError, TypeError):
+        return _study_error("书房伴读服务暂未就绪，请稍后再试", 502)
+
+
+@main.route('/api/study/books/<string:book_id>/companion/reset', methods=['POST'])
+@login_required
+def api_study_companion_reset(book_id):
+    validate_csrf_token()
+    book = study_store.get_book(book_id, include_toc=False)
+    if book is None:
+        return _study_error("指定的电子书不存在。", 404)
+
+    upstream = _get_study_companion_upstream()
+    req = urllib.request.Request(
+        f"{upstream}/companion/reset",
+        data=json.dumps({"book_id": book_id}, ensure_ascii=False).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json; charset=utf-8",
+            "Accept": "application/json",
+        },
+        method="POST",
+    )
+
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            raw_body = resp.read().decode("utf-8")
+            data = json.loads(raw_body)
+            return jsonify(data), 200
+    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError, ValueError, TypeError):
+        return _study_error("书房伴读服务暂未就绪，请稍后再试", 502)
 
 
 @main.route('/edit/cover', methods=['POST'])
