@@ -10,6 +10,7 @@ import tempfile
 from zoneinfo import ZoneInfo
 
 import app as app_package
+from app.study_annotations import normalize_term_key
 from app.study_epub import (
     EpubError,
     build_toc_preview,
@@ -24,6 +25,10 @@ logger = logging.getLogger(__name__)
 BOOKS_TABLE = "study_books"
 BOOKMARKS_TABLE = "study_bookmarks"
 DAILY_TABLE = "study_reading_daily"
+
+MAX_KNOWN_TERMS_PER_BOOK = 300
+MAX_KNOWN_TERM_LEN = 40
+MAX_REFERENCE_BOOKS = 2
 
 BOOK_TONES = (
     "tone-pine",
@@ -125,6 +130,56 @@ def book_text_dir(books_dir, book_id):
     return os.path.join(books_dir, f"{book_id}.text")
 
 
+def _clean_known_terms(raw_terms):
+    """清洗并去重保序返回本书已掌握词条列表。"""
+    if not isinstance(raw_terms, (list, tuple)):
+        return []
+    cleaned_list = []
+    seen_keys = set()
+    for item in raw_terms:
+        if not isinstance(item, str):
+            continue
+        term = item.strip()
+        if not term or len(term) > MAX_KNOWN_TERM_LEN:
+            continue
+        key = normalize_term_key(term)
+        if not key or key in seen_keys:
+            continue
+        seen_keys.add(key)
+        cleaned_list.append(term)
+        if len(cleaned_list) >= MAX_KNOWN_TERMS_PER_BOOK:
+            break
+    return cleaned_list
+
+
+def _resolve_reference_books(book_id, raw_ref_ids, all_books_by_id):
+    """过滤失效/自身/重复的关联对照原著 ID，并构建摘要信息列表。"""
+    if not isinstance(raw_ref_ids, (list, tuple)):
+        return [], []
+    valid_ids = []
+    ref_books = []
+    seen = set()
+    for item in raw_ref_ids:
+        if not isinstance(item, str):
+            continue
+        ref_id = item.strip()
+        if not ref_id or ref_id == book_id or ref_id in seen:
+            continue
+        ref_row = (all_books_by_id or {}).get(ref_id)
+        if not ref_row:
+            continue
+        seen.add(ref_id)
+        valid_ids.append(ref_id)
+        ref_books.append({
+            "id": ref_id,
+            "title": ref_row.get("title") or "未命名书籍",
+            "author": ref_row.get("author") or "",
+        })
+        if len(valid_ids) >= MAX_REFERENCE_BOOKS:
+            break
+    return valid_ids, ref_books
+
+
 def _remove_file_quietly(path):
     if not path:
         return
@@ -160,7 +215,7 @@ class StudyStore:
             return None
         return self._books_table().get(lambda row: row.get("id") == book_id)
 
-    def _decorate_book(self, row, bookmarks, include_toc=True):
+    def _decorate_book(self, row, bookmarks, include_toc=True, all_books_by_id=None):
         book_id = row["id"]
         book_bookmarks = sorted(
             (dict(item) for item in bookmarks if item.get("book_id") == book_id),
@@ -169,11 +224,27 @@ class StudyStore:
         )
         total_seconds = int(row.get("total_reading_seconds") or 0)
         cover_filename = row.get("cover_filename") or ""
+        raw_ref_ids = row.get("reference_book_ids") or []
+        if all_books_by_id is None and raw_ref_ids:
+            all_books_by_id = {
+                item.get("id"): item
+                for item in self._books_table().all()
+                if item.get("id")
+            }
+        valid_ref_ids, ref_books = _resolve_reference_books(
+            book_id,
+            raw_ref_ids,
+            all_books_by_id or {},
+        )
+
         result = dict(row)
         result["cover_url"] = f"/study/books/{book_id}/cover" if cover_filename else ""
         result["reading_time_label"] = format_study_duration(total_seconds)
         result["bookmark_count"] = len(book_bookmarks)
         result["latest_bookmark"] = book_bookmarks[0] if book_bookmarks else None
+        result["known_terms"] = _clean_known_terms(row.get("known_terms"))
+        result["reference_book_ids"] = valid_ref_ids
+        result["reference_books"] = ref_books
         if not include_toc:
             result.pop("toc", None)
             result.pop("spine_char_counts", None)
@@ -278,6 +349,8 @@ class StudyStore:
                 "overall_percent": 0,
                 "total_reading_seconds": 0,
                 "last_read_at": "",
+                "known_terms": [],
+                "reference_book_ids": [],
                 "created_at": now_iso,
                 "updated_at": now_iso,
             }
@@ -344,21 +417,125 @@ class StudyStore:
                 raise ValueError("不支持的阅读状态。")
             updates["status"] = status
 
+        pending_ref_ids = None
+        if "reference_book_ids" in payload:
+            raw_refs = payload["reference_book_ids"]
+            if raw_refs is None:
+                pending_ref_ids = []
+            else:
+                if not isinstance(raw_refs, list):
+                    raise ValueError("关联对照原著参数格式无效。")
+                clean_refs = []
+                seen_refs = set()
+                for item in raw_refs:
+                    if not isinstance(item, str):
+                        raise ValueError("关联对照原著 ID 必须为字符串。")
+                    ref_id = item.strip()
+                    if not ref_id:
+                        continue
+                    if ref_id == book_id:
+                        raise ValueError("不能将本书关联为自身的对照原著。")
+                    if ref_id not in seen_refs:
+                        seen_refs.add(ref_id)
+                        clean_refs.append(ref_id)
+                if len(clean_refs) > MAX_REFERENCE_BOOKS:
+                    raise ValueError("最多只能关联 2 本对照原著。")
+                pending_ref_ids = clean_refs
+
         now_iso = _now_in_tz(tz_name).isoformat(timespec="seconds")
         with self.store.transaction():
             row = self._find_book_row(book_id)
             if row is None:
                 raise BookNotFoundError("指定的电子书不存在。")
+
+            all_books_by_id = None
+            if pending_ref_ids is not None:
+                all_books_by_id = {
+                    item.get("id"): item
+                    for item in self._books_table().all()
+                    if item.get("id")
+                }
+                for ref_id in pending_ref_ids:
+                    if ref_id not in all_books_by_id:
+                        raise ValueError("指定的关联对照原著不存在。")
+                updates["reference_book_ids"] = pending_ref_ids
+
             if updates:
                 updates["updated_at"] = now_iso
                 self._books_table().update(updates, doc_ids=[row.doc_id])
             updated_row = self._find_book_row(book_id)
+            if all_books_by_id is None and updated_row.get("reference_book_ids"):
+                all_books_by_id = {
+                    item.get("id"): item
+                    for item in self._books_table().all()
+                    if item.get("id")
+                }
             bookmarks = [
                 item
                 for item in self._bookmarks_table().all()
                 if item.get("book_id") == book_id
             ]
-        return self._decorate_book(updated_row, bookmarks, include_toc=True)
+        return self._decorate_book(
+            updated_row,
+            bookmarks,
+            include_toc=True,
+            all_books_by_id=all_books_by_id,
+        )
+
+    def add_known_term(self, book_id, term, tz_name="Asia/Shanghai"):
+        """向指定书籍的已掌握词库追加词条（去重、限长、事务安全）。"""
+        if not isinstance(term, str):
+            raise ValueError("已掌握词条格式无效。")
+        cleaned = term.strip()
+        if not cleaned or len(cleaned) > MAX_KNOWN_TERM_LEN:
+            raise ValueError("已掌握词条长度需在 1 至 40 个字符之间。")
+        target_key = normalize_term_key(cleaned)
+        if not target_key:
+            raise ValueError("已掌握词条不能为空。")
+
+        now_iso = _now_in_tz(tz_name).isoformat(timespec="seconds")
+        with self.store.transaction():
+            row = self._find_book_row(book_id)
+            if row is None:
+                raise BookNotFoundError("指定的电子书不存在。")
+            terms = _clean_known_terms(row.get("known_terms"))
+            if any(normalize_term_key(item) == target_key for item in terms):
+                return list(terms)
+            if len(terms) >= MAX_KNOWN_TERMS_PER_BOOK:
+                raise ValueError("本书已掌握词库已达上限（300 条）。")
+            terms.append(cleaned)
+            self._books_table().update(
+                {"known_terms": terms, "updated_at": now_iso},
+                doc_ids=[row.doc_id],
+            )
+            return list(terms)
+
+    def remove_known_term(self, book_id, term, tz_name="Asia/Shanghai"):
+        """从指定书籍的已掌握词库移除指定词条（事务安全）。"""
+        if not isinstance(term, str):
+            raise ValueError("词条格式无效。")
+        cleaned = term.strip()
+        if not cleaned:
+            raise ValueError("词条不能为空。")
+        target_key = normalize_term_key(cleaned)
+
+        now_iso = _now_in_tz(tz_name).isoformat(timespec="seconds")
+        with self.store.transaction():
+            row = self._find_book_row(book_id)
+            if row is None:
+                raise BookNotFoundError("指定的电子书不存在。")
+            terms = _clean_known_terms(row.get("known_terms"))
+            new_terms = [
+                item
+                for item in terms
+                if item != cleaned and not (target_key and normalize_term_key(item) == target_key)
+            ]
+            if len(new_terms) != len(terms):
+                self._books_table().update(
+                    {"known_terms": new_terms, "updated_at": now_iso},
+                    doc_ids=[row.doc_id],
+                )
+            return list(new_terms)
 
     def delete_book(self, books_dir, book_id):
         with self.store.transaction():
@@ -628,8 +805,18 @@ class StudyStore:
         for bm in bookmark_rows:
             bookmarks_by_book.setdefault(bm.get("book_id"), []).append(bm)
 
+        all_books_by_id = {
+            row.get("id"): row
+            for row in book_rows
+            if row.get("id")
+        }
         decorated_books = [
-            self._decorate_book(row, bookmarks_by_book.get(row.get("id"), []), include_toc=False)
+            self._decorate_book(
+                row,
+                bookmarks_by_book.get(row.get("id"), []),
+                include_toc=False,
+                all_books_by_id=all_books_by_id,
+            )
             for row in book_rows
         ]
         decorated_books.sort(
@@ -790,3 +977,11 @@ def get_dashboard(*args, store=None, **kwargs):
 
 def ensure_book_text_bundle(*args, store=None, **kwargs):
     return (StudyStore(store) if store is not None else default_study_store).ensure_book_text_bundle(*args, **kwargs)
+
+
+def add_known_term(*args, store=None, **kwargs):
+    return (StudyStore(store) if store is not None else default_study_store).add_known_term(*args, **kwargs)
+
+
+def remove_known_term(*args, store=None, **kwargs):
+    return (StudyStore(store) if store is not None else default_study_store).remove_known_term(*args, **kwargs)

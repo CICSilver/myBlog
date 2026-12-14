@@ -439,16 +439,27 @@ class StudyCompanionTest(unittest.TestCase):
         html = resp.get_data(as_text=True)
 
         for marker in (
+            'id="zhipiToggleBtn"',
             'id="companionToggleBtn"',
             'id="companionAside"',
             'id="companionResizeHandle"',
             'id="companionInput"',
             'id="readerSelectionPop"',
-            '?v=20261207-companion5',
+            'id="zhipiSvgLayer"',
+            'id="zhipiHitLayer"',
+            'id="zhipiPopoverHost"',
+            'id="drawerTabZhipi"',
+            'study.css?v=20261212-atlas5',
+            'study_sketch.js?v=20261212-atlas5',
+            'study_atlas.js?v=20261212-atlas5',
+            'study_reader.js?v=20261212-atlas5',
             'id="epubContent"',
             'id="sheetBookmarkBtn"',
             'id="earTocBtn"',
             'id="earBmBtn"',
+            'id="earRefBtn"',
+            '参考索引',
+            '"shelf_books"',
             'id="readerDeskTools"',
             'id="deskToolsToggleBtn"',
             'id="typeblockBtn"',
@@ -459,15 +470,33 @@ class StudyCompanionTest(unittest.TestCase):
         # 确认右下案几工具组默认处于收起态，避免常驻遮挡书页
         self.assertIn('class="reader-desk-tools is-collapsed"', html)
 
-        # 确认「对谈」按钮位于吸顶的顶部书眉栏内
+        # 确认「朱批」与「对谈」按钮位于吸顶的顶部书眉栏内
         topbar_start = html.find('<header class="reader-topbar">')
         topbar_end = html.find("</header>", topbar_start)
         topbar_html = html[topbar_start:topbar_end]
+        self.assertIn('id="zhipiToggleBtn"', topbar_html)
         self.assertIn('id="companionToggleBtn"', topbar_html)
 
-        # 确认无书签时耳签角标默认隐藏，且不再出现生僻的「夹签」字样
+        # 确认书架页包含参考书字段、直白文案与最新缓存版本号
+        shelf_resp = client.get("/study")
+        self.assertEqual(shelf_resp.status_code, 200)
+        shelf_html = shelf_resp.get_data(as_text=True)
+        self.assertIn('id="editBookRefList"', shelf_html)
+        self.assertIn('参考书（选填，最多 2 本）', shelf_html)
+        self.assertIn('编辑书籍信息', shelf_html)
+        self.assertIn('保存修改', shelf_html)
+        self.assertNotIn('保存修润', shelf_html)
+        self.assertIn('study.css?v=20261209-zhipi6', shelf_html)
+        self.assertIn('study_shelf.js?v=20261209-zhipi6', shelf_html)
+
+        # 确认无书签/无参考书时耳签角标默认隐藏，且抽屉标签与耳签已替换为直白文案
         self.assertIn('id="earBmCount" hidden', html)
-        self.assertNotIn("夹签", html)
+        self.assertIn('id="earRefCount" hidden', html)
+        self.assertIn('id="drawerTabToc" type="button">目录</button>', html)
+        self.assertIn('id="drawerTabBm" type="button">书签</button>', html)
+        self.assertIn('id="drawerTabZhipi" type="button">参考索引</button>', html)
+        for obsolete in ("夹签", "卷目目录", "朱批词库", ">本书书签</button>"):
+            self.assertNotIn(obsolete, html)
 
         # 确认不包含任何预设快捷提问模板按钮，且已清理多余的头部标识与按钮
         aside_start = html.find('id="companionAside"')
@@ -484,6 +513,64 @@ class StudyCompanionTest(unittest.TestCase):
             'id="companionCloseBtn"',
         ):
             self.assertNotIn(forbidden, aside_html)
+
+        # 确认 CSS 与 JS 包含逻辑页分隔尺与折叠屏双栏适配关键特征
+        static_root = Path(__file__).resolve().parents[1] / "static"
+        study_css = (static_root / "css" / "study.css").read_text(encoding="utf-8")
+        self.assertIn(".zhipi-page-divider", study_css)
+        self.assertIn("(min-width: 641px) and (max-width: 1040px)", study_css)
+        self.assertIn("horizontal-viewport-segments: 2", study_css)
+        self.assertIn("--companion-vp-height", study_css)
+
+        study_reader_js = (static_root / "js" / "study_reader.js").read_text(encoding="utf-8")
+        self.assertIn("renderLogicalPageDividers", study_reader_js)
+        self.assertIn("updateLogicalPageDividerStates", study_reader_js)
+        self.assertIn("isFoldSplitViewport", study_reader_js)
+        self.assertIn("syncCompanionVisualViewport", study_reader_js)
+        self.assertIn("positionSelectionPop", study_reader_js)
+        self.assertIn("saveReferenceBookIds", study_reader_js)
+        self.assertIn("updateRefEarBadge", study_reader_js)
+
+    def test_study_reader_reference_index_boot_and_patch(self):
+        client, csrf_token = self._login_client()
+        up1 = self._upload_sample(client, csrf_token)
+        self.assertEqual(up1.status_code, 201)
+        book_id = up1.get_json()["book"]["id"]
+
+        up2 = self._upload_sample(client, csrf_token, payload=make_epub2_bytes(), filename="ref.epub")
+        self.assertEqual(up2.status_code, 201)
+        ref_book = up2.get_json()["book"]
+        ref_id = ref_book["id"]
+
+        # 阅读页 boot JSON 中的 shelf_books 应仅包含其他书，不含当前书
+        resp = client.get(f"/study/read/{book_id}")
+        self.assertEqual(resp.status_code, 200)
+        html = resp.get_data(as_text=True)
+        boot_marker = '<script id="study-reader-boot" type="application/json">'
+        start = html.find(boot_marker) + len(boot_marker)
+        end = html.find("</script>", start)
+        boot_data = json.loads(html[start:end])
+        self.assertEqual(
+            boot_data["shelf_books"],
+            [{"id": ref_id, "title": ref_book["title"], "author": ref_book.get("author") or ""}],
+        )
+
+        # 仅局部更新 reference_book_ids 并验证 SSR 角标更新
+        patch_resp = client.patch(
+            f"/api/study/books/{book_id}",
+            json={"reference_book_ids": [ref_id]},
+            headers={"X-CSRF-Token": csrf_token},
+        )
+        self.assertEqual(patch_resp.status_code, 200)
+        updated = patch_resp.get_json()["book"]
+        self.assertEqual(updated["reference_book_ids"], [ref_id])
+        self.assertEqual(len(updated["reference_books"]), 1)
+        self.assertEqual(updated["reference_books"][0]["id"], ref_id)
+
+        resp2 = client.get(f"/study/read/{book_id}")
+        self.assertEqual(resp2.status_code, 200)
+        html2 = resp2.get_data(as_text=True)
+        self.assertIn('<span class="ear-count-dot" id="earRefCount">1</span>', html2)
 
 
 if __name__ == "__main__":

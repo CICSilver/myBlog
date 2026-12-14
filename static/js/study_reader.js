@@ -7,6 +7,7 @@
 
   const THEME_STORAGE_KEY = "silver-blog-theme";
   const READER_PREFS_KEY = "silver-study-reader-prefs";
+  const ZHIPI_ENABLED_KEY = "study_zhipi_enabled_v1";
   const IDLE_TIMEOUT_MS = 120 * 1000;
   const REPORT_INTERVAL_SEC = 30;
   const MAX_REPORT_SLICE_SEC = 120;
@@ -35,6 +36,58 @@
   let renderSeq = 0;
   let progressDirty = false;
   let suppressScrollDirtyUntil = 0;
+
+  // 朱批圈点与已掌握词库状态
+  let zhipiEnabled = true;
+  let sketchEngine = null;
+  let atlasEngine = null;
+  let zhipiKnownTerms = [];
+  let zhipiReferenceBooks = [];
+  let shelfBooks = [];
+  let zhipiRefSaving = false;
+  let zhipiChapterState = {
+    spineIndex: -1,
+    cached: false,
+    complete: false,
+    inProgress: false,
+    doneChunks: 0,
+    totalChunks: 0,
+    coveredRanges: [],
+    completedPages: [],
+    pageIndex: 0,
+    totalPages: 0,
+    donePages: 0,
+    currentPageCovered: false,
+    currentPageRange: null,
+    aheadReadyCount: 0,
+    activeChunkIndex: null,
+    lastError: "",
+    marks: [],
+    model: "",
+    createdAt: "",
+    staleRefs: false,
+    loading: false,
+    fetched: false
+  };
+  let zhipiNavState = {
+    initialized: false,
+    mainlineSpine: null,
+    mainlineBlock: 0,
+    lastSpine: null,
+    lastSpineEnteredAt: 0,
+    lastSpineChars: 0,
+    lastStableBlock: 0,
+    lastStableScrollY: 0,
+    recentSwitchTimes: [],
+    browsingMode: false,
+    browsingEntryPage: 0
+  };
+  let zhipiAutoTimer = null;
+  let zhipiPollTimer = null;
+  let zhipiContinueTimer = null;
+  let zhipiRelayoutTimer = null;
+  let zhipiReqSeq = 0;
+  let zhipiExtraMergedMarks = [];
 
   const chapterCache = new Map();
   const inflightChapters = new Map();
@@ -84,15 +137,34 @@
     return node;
   }
 
-  function showToast(message) {
+  function showToast(message, options) {
     const toast = document.getElementById("studyToast");
     if (!toast) return;
-    toast.textContent = String(message || "");
-    toast.classList.add("is-show");
+    const opts = options && typeof options === "object" ? options : {};
     window.clearTimeout(toastTimer);
+    toast.replaceChildren();
+    toast.appendChild(document.createTextNode(String(message || "")));
+
+    if (opts.actionLabel && typeof opts.onAction === "function") {
+      toast.classList.add("has-action");
+      const btn = el("button", "study-toast-action", opts.actionLabel);
+      btn.type = "button";
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        window.clearTimeout(toastTimer);
+        toast.classList.remove("is-show", "has-action");
+        opts.onAction();
+      });
+      toast.appendChild(btn);
+    } else {
+      toast.classList.remove("has-action");
+    }
+
+    toast.classList.add("is-show");
+    const duration = typeof opts.duration === "number" ? opts.duration : opts.actionLabel ? 3500 : 2200;
     toastTimer = window.setTimeout(() => {
-      toast.classList.remove("is-show");
-    }, 2200);
+      toast.classList.remove("is-show", "has-action");
+    }, duration);
   }
 
   function readBootData() {
@@ -312,6 +384,7 @@
     if (sheet) {
       sheet.classList.toggle("is-paged-mode", prefs.flow === "paged");
     }
+    readerRoot.classList.toggle("is-paged", prefs.flow === "paged");
 
     if (preservePosition && prefs.flow === "paged") {
       window.requestAnimationFrame(() => {
@@ -320,6 +393,11 @@
           targetRatio: fallbackRatio,
           animate: false
         });
+        scheduleZhipiRelayout(60);
+      });
+    } else if (preservePosition) {
+      window.requestAnimationFrame(() => {
+        scheduleZhipiRelayout(60);
       });
     }
     saveReaderPrefs();
@@ -418,13 +496,19 @@
     }
 
     let nextPage = currentPageIndex;
-    if (opts.targetAnchor && contentEl) {
+    if (opts.targetElement && contentEl && contentEl.contains(opts.targetElement)) {
+      nextPage = findPageForElement(opts.targetElement);
+    } else if (opts.targetAnchor && contentEl) {
       const anchorEl = findAnchorElement(contentEl, opts.targetAnchor);
       if (anchorEl) {
         nextPage = findPageForElement(anchorEl);
       }
     } else if (typeof opts.targetBlockIdx === "number" && contentEl) {
-      const blockEl = contentEl.querySelector(`[data-block-idx="${opts.targetBlockIdx}"]`);
+      const targetSp = typeof opts.targetSpineIdx === "number" ? opts.targetSpineIdx : null;
+      const blockEl =
+        (targetSp !== null &&
+          contentEl.querySelector(`[data-spine-idx="${targetSp}"][data-block-idx="${opts.targetBlockIdx}"]:not(.is-atlas-unit-hidden)`)) ||
+        contentEl.querySelector(`[data-block-idx="${opts.targetBlockIdx}"]:not(.is-atlas-unit-hidden)`);
       if (blockEl) {
         nextPage = findPageForElement(blockEl);
       }
@@ -440,16 +524,24 @@
 
   function turnPage(delta) {
     if (prefs.flow !== "paged" || !currentChapterData) return;
+    sketchEngine?.closePopover();
     const next = currentPageIndex + delta;
     if (next >= 0 && next < totalPages) {
       currentPageIndex = next;
       progressDirty = true;
       applyPageTransform(true);
       scheduleProgressSave(400);
+      scheduleLongChapterZhipiCheck(650);
       return;
     }
 
     if (next >= totalPages) {
+      if (atlasEngine && atlasEngine.hasActiveUnit()) {
+        if (!atlasEngine.stepUnit(1)) {
+          showToast("已是全书最后一页");
+        }
+        return;
+      }
       if (currentChapterData.next_index !== null && currentChapterData.next_index !== undefined) {
         loadAndRenderChapter(currentChapterData.next_index, { toLastPage: false });
       } else {
@@ -459,6 +551,12 @@
     }
 
     if (next < 0) {
+      if (atlasEngine && atlasEngine.hasActiveUnit()) {
+        if (!atlasEngine.stepUnit(-1)) {
+          showToast("已是全书第一页");
+        }
+        return;
+      }
       if (currentChapterData.prev_index !== null && currentChapterData.prev_index !== undefined) {
         loadAndRenderChapter(currentChapterData.prev_index, { toLastPage: true });
       } else {
@@ -515,6 +613,117 @@
     });
   }
 
+  function renderLogicalPageDividers(contentEl, logicalPages) {
+    if (!contentEl) return;
+    contentEl.querySelectorAll(".zhipi-page-divider").forEach((node) => node.remove());
+    if (!Array.isArray(logicalPages) || logicalPages.length <= 1) return;
+
+    const total = logicalPages.length;
+    let inserted = 0;
+    for (let i = 1; i < total; i += 1) {
+      const page = logicalPages[i];
+      if (!page || page.start_block === undefined || page.start_block === null) continue;
+      const startBlock = Number(page.start_block);
+      if (Number.isNaN(startBlock)) continue;
+      const pageIndex = typeof page.page_index === "number" ? page.page_index : i;
+      const targetEl = contentEl.querySelector(`[data-block-idx="${startBlock}"]`);
+      if (!targetEl || !targetEl.parentNode) continue;
+
+      const divider = document.createElement("div");
+      divider.className = "zhipi-page-divider";
+      divider.setAttribute("data-logical-page", String(pageIndex));
+      divider.setAttribute("data-start-block", String(startBlock));
+      divider.setAttribute("aria-hidden", "true");
+
+      const lineLeft = document.createElement("span");
+      lineLeft.className = "zhipi-page-divider-line";
+
+      const meta = document.createElement("span");
+      meta.className = "zhipi-page-divider-meta";
+
+      const numSpan = document.createElement("span");
+      numSpan.className = "zhipi-page-divider-num";
+      numSpan.textContent = `第 ${pageIndex + 1} / ${total} 页`;
+
+      const statusSpan = document.createElement("span");
+      statusSpan.className = "zhipi-page-divider-status";
+
+      meta.appendChild(numSpan);
+      meta.appendChild(statusSpan);
+
+      const lineRight = document.createElement("span");
+      lineRight.className = "zhipi-page-divider-line";
+
+      divider.appendChild(lineLeft);
+      divider.appendChild(meta);
+      divider.appendChild(lineRight);
+      targetEl.parentNode.insertBefore(divider, targetEl);
+      inserted += 1;
+    }
+
+    if (inserted > 0 && prefs.flow !== "paged" && zhipiEnabled) {
+      scheduleZhipiRelayout(60);
+    }
+  }
+
+  function updateLogicalPageDividerStates() {
+    const contentEl = document.getElementById("epubContent");
+    if (!contentEl) return;
+    const dividers = contentEl.querySelectorAll(".zhipi-page-divider");
+    if (!dividers.length) return;
+
+    const sameChapter = zhipiChapterState.spineIndex === currentSpineIndex;
+    const completedPages = Array.isArray(zhipiChapterState.completedPages) ? zhipiChapterState.completedPages : [];
+    const isBusy = Boolean(zhipiChapterState.inProgress || zhipiChapterState.loading);
+    const activeIdx = zhipiChapterState.activeChunkIndex;
+
+    dividers.forEach((divider) => {
+      const statusEl = divider.querySelector(".zhipi-page-divider-status");
+      if (!statusEl) return;
+      statusEl.replaceChildren();
+      divider.classList.remove("is-annotated", "is-annotating", "is-browsing-action");
+      divider.setAttribute("aria-hidden", "true");
+
+      if (!zhipiEnabled || !sameChapter) {
+        return;
+      }
+
+      const pageIndex = parseInt(divider.getAttribute("data-logical-page") || "-1", 10);
+      const startBlock = parseInt(divider.getAttribute("data-start-block") || "0", 10);
+      const isAnnotatingThis = Boolean(isBusy && activeIdx === pageIndex);
+      const isCovered = Boolean(
+        zhipiChapterState.complete ||
+          completedPages.includes(pageIndex) ||
+          isBlockCoveredByZhipi(startBlock, 0)
+      );
+
+      if (isAnnotatingThis) {
+        divider.classList.add("is-annotating");
+        statusEl.appendChild(el("span", "zhipi-divider-working", "· 点校中"));
+      } else if (isCovered) {
+        divider.classList.add("is-annotated");
+        const dot = document.createElement("span");
+        dot.className = "zhipi-divider-dot";
+        dot.title = "该页已点校";
+        statusEl.appendChild(dot);
+      } else if (zhipiNavState.browsingMode && !isBusy) {
+        divider.classList.add("is-browsing-action");
+        divider.removeAttribute("aria-hidden");
+        const actionBtn = document.createElement("button");
+        actionBtn.type = "button";
+        actionBtn.className = "zhipi-divider-action";
+        actionBtn.textContent = "点此页";
+        actionBtn.title = `点校第 ${pageIndex + 1} 逻辑页`;
+        actionBtn.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          triggerManualLogicalPageZhipi(startBlock, pageIndex);
+        });
+        statusEl.appendChild(actionBtn);
+      }
+    });
+  }
+
   function findAnchorElement(container, anchor) {
     if (!container || !anchor) return null;
     const clean = String(anchor).replace(/^#/, "");
@@ -548,7 +757,7 @@
     if (nextBtn) nextBtn.disabled = !hasNext;
   }
 
-  function applyBlockHighlight(blockIdx) {
+  function applyBlockHighlight(blockIdx, spineIdx) {
     const contentEl = document.getElementById("epubContent");
     if (!contentEl) return;
     contentEl.querySelectorAll("[data-block-idx].is-highlighted").forEach((node) => {
@@ -558,7 +767,10 @@
       highlightedBlockIdx = null;
       return;
     }
-    const target = contentEl.querySelector(`[data-block-idx="${blockIdx}"]`);
+    const target =
+      (typeof spineIdx === "number" &&
+        contentEl.querySelector(`[data-spine-idx="${spineIdx}"][data-block-idx="${blockIdx}"]:not(.is-atlas-unit-hidden)`)) ||
+      contentEl.querySelector(`[data-block-idx="${blockIdx}"]:not(.is-atlas-unit-hidden)`);
     if (target) {
       target.classList.add("is-highlighted");
       highlightedBlockIdx = blockIdx;
@@ -571,6 +783,12 @@
     const contentEl = document.getElementById("epubContent");
     const titleEl = document.getElementById("epubChapterTitle");
     const kickerEl = document.getElementById("epubChapterKicker");
+    const prevSpineSnapshot = zhipiNavState.initialized ? currentSpineIndex : null;
+    const prevCharsSnapshot = zhipiNavState.initialized ? estimateCurrentChapterChars() : 0;
+
+    stopZhipiTimers();
+    zhipiReqSeq += 1;
+    sketchEngine?.clear();
 
     if (contentEl && !chapterCache.has(spineIndex)) {
       currentChapterData = null;
@@ -587,6 +805,7 @@
       if (typeof chap.total_chapters === "number" && chap.total_chapters > 0) {
         totalChapters = chap.total_chapters;
       }
+      updateZhipiNavOnChapterEnter(currentSpineIndex, prevSpineSnapshot, prevCharsSnapshot);
       syncHourglassUi();
 
       const chapTitle = chap.title || `第 ${currentSpineIndex + 1} 章`;
@@ -598,6 +817,25 @@
         // 仅后端消毒后的 chapter.html 使用 innerHTML
         contentEl.innerHTML = chap.html || '<p data-block-idx="0">（本章暂无正文内容）</p>';
         ensureBlockIndices(contentEl);
+        contentEl.querySelectorAll("[data-block-idx]").forEach((node) => {
+          node.setAttribute("data-spine-idx", String(currentSpineIndex));
+        });
+      }
+
+      let atlasRes = { active: false, spines: [currentSpineIndex] };
+      if (atlasEngine) {
+        atlasRes = await atlasEngine.applyForChapter(currentSpineIndex, chap, {
+          targetBlockIdx: typeof opts.targetBlockIdx === "number" ? opts.targetBlockIdx : null,
+          toLastUnit: Boolean(opts.toLastUnit || opts.toLastPage),
+          targetUnitId: opts.targetUnitId || null,
+          highlightBlock: Boolean(opts.highlightBlock)
+        });
+        if (mySeq !== renderSeq || (atlasRes && atlasRes.aborted)) return;
+      }
+
+      if (contentEl && (!atlasRes || !atlasRes.active)) {
+        renderLogicalPageDividers(contentEl, chap.logical_pages);
+        updateLogicalPageDividerStates();
       }
 
       updateScrollFooterButtons();
@@ -606,25 +844,40 @@
         renderDrawerBody();
       }
 
+      const enteredNonPrimaryMergedSpine =
+        Boolean(atlasRes && atlasRes.active && atlasRes.mode === "merge_spines") &&
+        !opts.fromUnitNav &&
+        typeof atlasRes.primarySpine === "number" &&
+        currentSpineIndex !== atlasRes.primarySpine &&
+        typeof opts.targetBlockIdx !== "number";
+
       if (prefs.flow === "paged") {
         currentPageIndex = 0;
         window.requestAnimationFrame(() => {
           if (mySeq !== renderSeq) return;
+          const nonPrimarySecEl =
+            enteredNonPrimaryMergedSpine && contentEl
+              ? contentEl.querySelector(`section[data-spine-idx="${currentSpineIndex}"]`)
+              : null;
           recalculatePagination({
+            targetElement: nonPrimarySecEl,
             targetAnchor: opts.targetAnchor,
             targetBlockIdx: opts.targetBlockIdx,
+            targetSpineIdx: currentSpineIndex,
             targetRatio: opts.targetRatio,
             toLastPage: opts.toLastPage,
             animate: false
           });
           if (opts.highlightBlock && typeof opts.targetBlockIdx === "number") {
-            applyBlockHighlight(opts.targetBlockIdx);
+            applyBlockHighlight(opts.targetBlockIdx, currentSpineIndex);
           }
           updateBottomRail();
           if (opts.saveProgress !== false) {
             progressDirty = true;
             scheduleProgressSave(200);
           }
+          syncZhipiNavLandedPosition();
+          loadZhipiForActiveSpines(atlasRes && atlasRes.spines ? atlasRes.spines : [currentSpineIndex]);
         });
       } else {
         resetTrackColumns();
@@ -638,14 +891,26 @@
               anchorEl.scrollIntoView({ behavior: "smooth", block: "start" });
             }
           } else if (typeof opts.targetBlockIdx === "number" && contentEl) {
-            const blockEl = contentEl.querySelector(`[data-block-idx="${opts.targetBlockIdx}"]`);
+            const blockEl =
+              contentEl.querySelector(
+                `[data-spine-idx="${currentSpineIndex}"][data-block-idx="${opts.targetBlockIdx}"]:not(.is-atlas-unit-hidden)`
+              ) || contentEl.querySelector(`[data-block-idx="${opts.targetBlockIdx}"]:not(.is-atlas-unit-hidden)`);
             if (blockEl) {
               blockEl.scrollIntoView({ behavior: opts.highlightBlock ? "smooth" : "instant", block: "center" });
               if (opts.highlightBlock) {
-                applyBlockHighlight(opts.targetBlockIdx);
+                applyBlockHighlight(opts.targetBlockIdx, currentSpineIndex);
               }
+            } else {
+              window.scrollTo({ top: 0, behavior: "instant" });
             }
-          } else if (typeof opts.targetRatio === "number" && opts.targetRatio > 0) {
+          } else if (enteredNonPrimaryMergedSpine && contentEl) {
+            const secEl = contentEl.querySelector(`section[data-spine-idx="${currentSpineIndex}"]`);
+            if (secEl) {
+              secEl.scrollIntoView({ behavior: "instant", block: "start" });
+            } else {
+              window.scrollTo({ top: 0, behavior: "instant" });
+            }
+          } else if (typeof opts.targetRatio === "number" && opts.targetRatio > 0 && !(atlasRes && atlasRes.active)) {
             const maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
             window.scrollTo({ top: Math.round(maxScroll * opts.targetRatio), behavior: "instant" });
           } else {
@@ -656,6 +921,8 @@
             progressDirty = true;
             scheduleProgressSave(200);
           }
+          syncZhipiNavLandedPosition();
+          loadZhipiForActiveSpines(atlasRes && atlasRes.spines ? atlasRes.spines : [currentSpineIndex]);
         });
       }
 
@@ -684,12 +951,16 @@
       return { blockIndex: 0, quote: chapTitle };
     }
 
-    const blocks = Array.from(contentEl.querySelectorAll("[data-block-idx]"));
+    const blocks = Array.from(contentEl.querySelectorAll("[data-block-idx]:not(.is-atlas-unit-hidden)"));
     if (!blocks.length) {
       const raw = (contentEl.textContent || "").replace(/\s+/g, " ").trim();
       const firstImg = contentEl.querySelector("img");
       const imgAlt = firstImg ? (firstImg.alt || "").trim() : "";
-      return { blockIndex: 0, quote: raw.slice(0, 60) || (firstImg ? (imgAlt || chapTitle || "插图") : chapTitle) };
+      return {
+        spineIndex: currentSpineIndex,
+        blockIndex: 0,
+        quote: raw.slice(0, 60) || (firstImg ? (imgAlt || chapTitle || "插图") : chapTitle)
+      };
     }
 
     const hasReadableContent = (node) => {
@@ -726,10 +997,16 @@
     }
 
     const blockIdx = Math.max(0, parseInt(picked.getAttribute("data-block-idx") || "0", 10) || 0);
+    const sAttr = picked.getAttribute("data-spine-idx");
+    const pickedSpine =
+      sAttr !== null && sAttr !== "" && !Number.isNaN(parseInt(sAttr, 10))
+        ? Math.max(0, parseInt(sAttr, 10))
+        : currentSpineIndex;
     const cleaned = (picked.textContent || "").replace(/\s+/g, " ").trim();
     const imgEl = picked.tagName === "IMG" ? picked : picked.querySelector("img");
     const imgAlt = imgEl ? (imgEl.alt || "").trim() : "";
     return {
+      spineIndex: pickedSpine,
       blockIndex: blockIdx,
       quote: cleaned.slice(0, 60) || (imgEl ? (imgAlt || chapTitle || "插图") : chapTitle)
     };
@@ -956,6 +1233,7 @@
 
       closeBookmarkPopover();
       updateBookmarkIndicators();
+      atlasEngine?.refreshSavedNotesUi();
       if (document.getElementById("readerDrawer")?.classList.contains("is-open") && activeDrawerTab === "bookmarks") {
         renderDrawerBody();
       }
@@ -992,6 +1270,7 @@
         bookmarks = bookmarks.filter((bm) => String(bm.id) !== String(bookmarkId));
       }
       updateBookmarkIndicators();
+      atlasEngine?.refreshSavedNotesUi();
       renderDrawerBody();
       showToast("已取下该枚书签");
     } catch (error) {
@@ -1005,19 +1284,29 @@
     const targetSpine = Math.max(0, Number(bm.spine_index) || 0);
     const targetBlock = Math.max(0, Number(bm.block_index) || 0);
 
-    if (targetSpine === currentSpineIndex && currentChapterData) {
+    const alreadyOnSheet =
+      currentChapterData &&
+      (targetSpine === currentSpineIndex || Boolean(atlasEngine && atlasEngine.hasMergedSpine(targetSpine)));
+
+    if (alreadyOnSheet) {
+      atlasEngine?.syncUnitForBlock(targetBlock, targetSpine);
       progressDirty = true;
       if (prefs.flow === "paged") {
-        recalculatePagination({ targetBlockIdx: targetBlock, animate: true });
+        recalculatePagination({ targetBlockIdx: targetBlock, targetSpineIdx: targetSpine, animate: true });
       } else {
         const contentEl = document.getElementById("epubContent");
-        const blockEl = contentEl && contentEl.querySelector(`[data-block-idx="${targetBlock}"]`);
+        const blockEl =
+          contentEl &&
+          (contentEl.querySelector(`[data-spine-idx="${targetSpine}"][data-block-idx="${targetBlock}"]:not(.is-atlas-unit-hidden)`) ||
+            contentEl.querySelector(`[data-block-idx="${targetBlock}"]:not(.is-atlas-unit-hidden)`));
         if (blockEl) {
           blockEl.scrollIntoView({ behavior: "smooth", block: "center" });
         }
       }
-      applyBlockHighlight(targetBlock);
+      applyBlockHighlight(targetBlock, targetSpine);
+      scheduleZhipiRelayout(80);
       scheduleProgressSave(300);
+      scheduleLongChapterZhipiCheck(200);
     } else {
       loadAndRenderChapter(targetSpine, {
         targetBlockIdx: targetBlock,
@@ -1065,6 +1354,7 @@
               const target = findAnchorElement(contentEl, anchor);
               if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
             }
+            scheduleLongChapterZhipiCheck(200);
           } else {
             loadAndRenderChapter(itemSpine, { targetAnchor: anchor || null });
           }
@@ -1081,6 +1371,20 @@
         window.requestAnimationFrame(() => {
           activeItemEl.scrollIntoView({ block: "nearest" });
         });
+      }
+      return;
+    }
+
+    if (activeDrawerTab === "zhipi") {
+      renderZhipiDrawerBody(body);
+      return;
+    }
+
+    if (activeDrawerTab === "atlas") {
+      if (atlasEngine) {
+        atlasEngine.renderDrawerOverview(body);
+      } else {
+        body.appendChild(el("p", "drawer-empty", "本书暂未配置全书总纲精读图谱。"));
       }
       return;
     }
@@ -1137,11 +1441,15 @@
   }
 
   function switchDrawerTab(tab) {
-    activeDrawerTab = tab === "bookmarks" ? "bookmarks" : "toc";
+    activeDrawerTab = tab === "bookmarks" ? "bookmarks" : tab === "zhipi" ? "zhipi" : tab === "atlas" ? "atlas" : "toc";
     document.getElementById("drawerTabToc")?.classList.toggle("is-active", activeDrawerTab === "toc");
     document.getElementById("drawerTabBm")?.classList.toggle("is-active", activeDrawerTab === "bookmarks");
+    document.getElementById("drawerTabZhipi")?.classList.toggle("is-active", activeDrawerTab === "zhipi");
+    document.getElementById("drawerTabAtlas")?.classList.toggle("is-active", activeDrawerTab === "atlas");
     document.getElementById("earTocBtn")?.classList.toggle("is-active", activeDrawerTab === "toc");
     document.getElementById("earBmBtn")?.classList.toggle("is-active", activeDrawerTab === "bookmarks");
+    document.getElementById("earRefBtn")?.classList.toggle("is-active", activeDrawerTab === "zhipi");
+    document.getElementById("earAtlasBtn")?.classList.toggle("is-active", activeDrawerTab === "atlas");
     renderDrawerBody();
   }
 
@@ -1164,6 +1472,1345 @@
     }
     document.getElementById("earTocBtn")?.classList.remove("is-active");
     document.getElementById("earBmBtn")?.classList.remove("is-active");
+    document.getElementById("earRefBtn")?.classList.remove("is-active");
+    document.getElementById("earAtlasBtn")?.classList.remove("is-active");
+  }
+
+  // ============================================================
+  // 6.5 朱批圈点 · 已掌握词库 · 关联对照原著
+  // ============================================================
+  function loadZhipiEnabled() {
+    try {
+      const saved = window.localStorage.getItem(ZHIPI_ENABLED_KEY);
+      if (saved === "0" || saved === "false") return false;
+      if (saved === "1" || saved === "true") return true;
+    } catch (e) {
+      // ignore storage failure
+    }
+    return true;
+  }
+
+  function saveZhipiEnabled(enabled) {
+    try {
+      window.localStorage.setItem(ZHIPI_ENABLED_KEY, enabled ? "1" : "0");
+    } catch (e) {
+      // ignore storage failure
+    }
+  }
+
+  function stopZhipiTimers() {
+    window.clearTimeout(zhipiAutoTimer);
+    window.clearTimeout(zhipiPollTimer);
+    window.clearTimeout(zhipiContinueTimer);
+    zhipiAutoTimer = null;
+    zhipiPollTimer = null;
+    zhipiContinueTimer = null;
+  }
+
+  function makeEmptyZhipiState(spineIndex) {
+    return {
+      spineIndex,
+      cached: false,
+      complete: false,
+      inProgress: false,
+      doneChunks: 0,
+      totalChunks: 0,
+      coveredRanges: [],
+      completedPages: [],
+      pageIndex: 0,
+      totalPages: 0,
+      donePages: 0,
+      currentPageCovered: false,
+      currentPageRange: null,
+      aheadReadyCount: 0,
+      activeChunkIndex: null,
+      lastError: "",
+      marks: [],
+      model: "",
+      createdAt: "",
+      staleRefs: false,
+      loading: false,
+      fetched: false
+    };
+  }
+
+  function estimateCurrentChapterChars() {
+    const contentEl = document.getElementById("epubContent");
+    if (contentEl) {
+      const domLen = (contentEl.textContent || "").replace(/\s+/g, "").length;
+      if (domLen > 0) return domLen;
+    }
+    if (
+      currentSpineIndex >= 0 &&
+      currentSpineIndex < spineCharCounts.length &&
+      spineCharCounts[currentSpineIndex] > 0
+    ) {
+      return spineCharCounts[currentSpineIndex];
+    }
+    return 0;
+  }
+
+  function updateZhipiNavOnChapterEnter(nextSpine, prevSpine, prevChars) {
+    const now = Date.now();
+    zhipiNavState.recentSwitchTimes = (zhipiNavState.recentSwitchTimes || []).filter((t) => now - t <= 20000);
+
+    if (!zhipiNavState.initialized) {
+      zhipiNavState.initialized = true;
+      zhipiNavState.browsingMode = false;
+      zhipiNavState.mainlineSpine = nextSpine;
+      zhipiNavState.mainlineBlock = 0;
+      zhipiNavState.lastSpine = nextSpine;
+      zhipiNavState.lastSpineEnteredAt = now;
+      zhipiNavState.lastSpineChars = 0;
+      return;
+    }
+
+    if (prevSpine !== null && nextSpine === prevSpine) {
+      zhipiNavState.lastSpine = nextSpine;
+      zhipiNavState.lastSpineEnteredAt = now;
+      zhipiNavState.lastSpineChars = prevChars;
+      return;
+    }
+
+    const recentCountBefore = zhipiNavState.recentSwitchTimes.length;
+    zhipiNavState.recentSwitchTimes.push(now);
+    const prevDwellMs = now - (zhipiNavState.lastSpineEnteredAt || 0);
+
+    if (zhipiNavState.mainlineSpine !== null && nextSpine === zhipiNavState.mainlineSpine) {
+      zhipiNavState.browsingMode = false;
+      zhipiNavState.recentSwitchTimes = [];
+    } else if (
+      !zhipiNavState.browsingMode &&
+      prevSpine !== null &&
+      ((prevChars > 0 && prevChars < 800) || prevSpine <= 2) &&
+      prevDwellMs < 10000
+    ) {
+      // 前导短章或前 3 章快速略过寻正文，豁免为主线推进
+      zhipiNavState.browsingMode = false;
+      zhipiNavState.mainlineSpine = nextSpine;
+      zhipiNavState.mainlineBlock = 0;
+    } else if (
+      !zhipiNavState.browsingMode &&
+      prevSpine !== null &&
+      nextSpine === prevSpine + 1 &&
+      recentCountBefore < 2
+    ) {
+      zhipiNavState.browsingMode = false;
+      zhipiNavState.mainlineSpine = nextSpine;
+      zhipiNavState.mainlineBlock = 0;
+    } else if (
+      prevSpine !== null &&
+      (zhipiNavState.browsingMode || Math.abs(nextSpine - prevSpine) >= 2 || recentCountBefore >= 2 || nextSpine !== prevSpine + 1)
+    ) {
+      zhipiNavState.browsingMode = true;
+    }
+
+    zhipiNavState.lastSpine = nextSpine;
+    zhipiNavState.lastSpineEnteredAt = now;
+    zhipiNavState.lastSpineChars = prevChars;
+  }
+
+  function syncZhipiNavLandedPosition() {
+    const landedBlock = getCurrentTopBlockInfo().blockIndex;
+    zhipiNavState.lastStableBlock = landedBlock;
+    zhipiNavState.lastStableScrollY = window.scrollY;
+    zhipiNavState.browsingEntryPage = currentPageIndex;
+    if (!zhipiNavState.browsingMode && zhipiNavState.mainlineSpine === currentSpineIndex) {
+      zhipiNavState.mainlineBlock = landedBlock;
+    }
+  }
+
+  function exitBrowsingModeToCurrent(anchorBlock) {
+    const anchor = typeof anchorBlock === "number" ? anchorBlock : getCurrentTopBlockInfo().blockIndex;
+    zhipiNavState.browsingMode = false;
+    zhipiNavState.mainlineSpine = currentSpineIndex;
+    zhipiNavState.mainlineBlock = anchor;
+    zhipiNavState.lastStableBlock = anchor;
+    zhipiNavState.lastStableScrollY = window.scrollY;
+    zhipiNavState.browsingEntryPage = currentPageIndex;
+    zhipiNavState.recentSwitchTimes = [];
+  }
+
+  function syncZhipiNavInChapter(anchorBlock) {
+    const prevBlock = typeof zhipiNavState.lastStableBlock === "number" ? zhipiNavState.lastStableBlock : 0;
+    const blockJump = Math.abs(anchorBlock - prevBlock);
+
+    if (!zhipiNavState.browsingMode) {
+      if (blockJump >= 18) {
+        zhipiNavState.browsingMode = true;
+        zhipiNavState.browsingEntryPage = currentPageIndex;
+        zhipiNavState.lastStableScrollY = window.scrollY;
+        zhipiNavState.lastStableBlock = anchorBlock;
+        updateZhipiToggleUi();
+        refreshZhipiDrawerIfOpen();
+        return { transitionedToMainline: false };
+      }
+      zhipiNavState.lastStableBlock = anchorBlock;
+      zhipiNavState.lastStableScrollY = window.scrollY;
+      if (zhipiNavState.mainlineSpine === currentSpineIndex) {
+        zhipiNavState.mainlineBlock = anchorBlock;
+      }
+      return { transitionedToMainline: false };
+    }
+
+    if (blockJump >= 18) {
+      // 翻查过程中再次大幅拖拽跳转，刷新翻查锚点并保持翻查态
+      zhipiNavState.browsingEntryPage = currentPageIndex;
+      zhipiNavState.lastStableScrollY = window.scrollY;
+      zhipiNavState.lastStableBlock = anchorBlock;
+      return { transitionedToMainline: false };
+    }
+
+    const pagedContinue = prefs.flow === "paged" && currentPageIndex > (zhipiNavState.browsingEntryPage || 0);
+    const scrollContinue =
+      prefs.flow === "scroll" &&
+      window.scrollY - (zhipiNavState.lastStableScrollY || 0) > window.innerHeight * 0.9;
+
+    zhipiNavState.lastStableBlock = anchorBlock;
+    if (pagedContinue || scrollContinue) {
+      exitBrowsingModeToCurrent(anchorBlock);
+      updateZhipiToggleUi();
+      refreshZhipiDrawerIfOpen();
+      return { transitionedToMainline: true };
+    }
+    return { transitionedToMainline: false };
+  }
+
+  function isZhipiBrowsingPromptState() {
+    const isBusy = Boolean(zhipiChapterState.loading || zhipiChapterState.inProgress);
+    return (
+      zhipiEnabled &&
+      zhipiNavState.browsingMode &&
+      zhipiChapterState.fetched &&
+      !zhipiChapterState.currentPageCovered &&
+      !isBusy
+    );
+  }
+
+  function refreshZhipiDrawerIfOpen() {
+    if (document.getElementById("readerDrawer")?.classList.contains("is-open") && activeDrawerTab === "zhipi") {
+      renderDrawerBody();
+    }
+  }
+
+  function updateZhipiToggleUi() {
+    const btn = document.getElementById("zhipiToggleBtn");
+    const label = document.getElementById("zhipiToggleLabel");
+    const isLoading = Boolean(zhipiChapterState.loading || zhipiChapterState.inProgress);
+    const browsingPrompt = isZhipiBrowsingPromptState();
+    const pageTotal = Number(zhipiChapterState.totalPages || zhipiChapterState.totalChunks) || 0;
+    const pageDone = Number(zhipiChapterState.donePages || zhipiChapterState.doneChunks) || 0;
+
+    if (btn) {
+      btn.classList.toggle("is-active", zhipiEnabled && !browsingPrompt);
+      btn.classList.toggle("is-loading", zhipiEnabled && isLoading);
+      btn.classList.toggle("is-browsing-prompt", browsingPrompt);
+      btn.setAttribute("aria-pressed", zhipiEnabled ? "true" : "false");
+      if (!zhipiEnabled) {
+        btn.title = "朱批已关闭（点击开启 AI 圈点）";
+      } else if (isLoading) {
+        btn.title = "正在识文点校当前逻辑页，完成后自动显现圈点";
+      } else if (browsingPrompt) {
+        btn.title = "临时翻查中，暂未自动点校；点此立即点校当前页，或往下续翻自动恢复";
+      } else if (zhipiChapterState.currentPageCovered && pageTotal > 0) {
+        const aheadReady = Number(zhipiChapterState.aheadReadyCount) || 0;
+        btn.title = `当前第 ${Math.min(pageTotal, (Number(zhipiChapterState.pageIndex) || 0) + 1)}/${pageTotal} 逻辑页已点校（已预备后 ${aheadReady}/2 页），点击隐藏朱批`;
+      } else if (pageTotal > 1 && pageDone > 0) {
+        btn.title = `本节已点校 ${pageDone}/${pageTotal} 个逻辑页（点击隐藏朱批）`;
+      } else {
+        btn.title = "朱批已开启（点击隐藏圈点）";
+      }
+    }
+    if (label) {
+      if (zhipiEnabled && isLoading) {
+        label.textContent = "点校中…";
+      } else if (browsingPrompt) {
+        label.textContent = "点此页";
+      } else {
+        label.textContent = "朱批";
+      }
+    }
+    updateLogicalPageDividerStates();
+  }
+
+  function scheduleZhipiRelayout(delayMs) {
+    window.clearTimeout(zhipiRelayoutTimer);
+    zhipiRelayoutTimer = window.setTimeout(() => {
+      if (zhipiEnabled && sketchEngine) {
+        sketchEngine.relayout();
+      }
+    }, typeof delayMs === "number" ? delayMs : 45);
+  }
+
+  function updateRefEarBadge() {
+    const countEl = document.getElementById("earRefCount");
+    if (countEl) {
+      countEl.textContent = String(zhipiReferenceBooks.length);
+      countEl.hidden = zhipiReferenceBooks.length === 0;
+    }
+  }
+
+  function syncZhipiMetadataFromPayload(data) {
+    if (!data || typeof data !== "object") return;
+    if (Array.isArray(data.known_terms)) {
+      zhipiKnownTerms = data.known_terms.slice();
+      sketchEngine?.setKnownTerms(zhipiKnownTerms);
+    }
+    if (Array.isArray(data.reference_books)) {
+      zhipiReferenceBooks = data.reference_books.slice();
+      updateRefEarBadge();
+    }
+  }
+
+  function isBlockCoveredByZhipi(blockIndex, margin) {
+    const ranges = Array.isArray(zhipiChapterState.coveredRanges) ? zhipiChapterState.coveredRanges : [];
+    if (!ranges.length) return false;
+    const pad = typeof margin === "number" ? margin : 0;
+    for (let i = 0; i < ranges.length; i++) {
+      const r = ranges[i];
+      if (!Array.isArray(r) || r.length < 2) continue;
+      if (blockIndex >= r[0] && blockIndex <= r[1] - pad) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function isAnchorOutsideCurrentPageRange(anchor) {
+    const r = zhipiChapterState.currentPageRange;
+    if (!Array.isArray(r) || r.length < 2) return false;
+    return anchor < Number(r[0]) || anchor > Number(r[1]);
+  }
+
+  function scheduleLongChapterZhipiCheck(delayMs) {
+    if (!bookId || !currentChapterData) return;
+
+    window.clearTimeout(zhipiContinueTimer);
+    zhipiContinueTimer = window.setTimeout(async () => {
+      if (!currentChapterData) return;
+      const anchor = getCurrentTopBlockInfo().blockIndex;
+      syncZhipiNavInChapter(anchor);
+
+      if (!zhipiEnabled || zhipiChapterState.spineIndex !== currentSpineIndex) return;
+      if (!zhipiChapterState.fetched || zhipiChapterState.inProgress || zhipiChapterState.loading) return;
+
+      const covered = isBlockCoveredByZhipi(anchor, 0);
+      const movedOutOfCurrentPage = isAnchorOutsideCurrentPageRange(anchor);
+
+      if (zhipiNavState.browsingMode) {
+        if (movedOutOfCurrentPage) {
+          const mySeq = zhipiReqSeq;
+          try {
+            const resp = await fetch(
+              `/api/study/books/${encodeURIComponent(bookId)}/annotations/${encodeURIComponent(String(currentSpineIndex))}?anchor_block_index=${encodeURIComponent(String(anchor))}&prefetch=0`,
+              { headers: { Accept: "application/json" } }
+            );
+            const data = await resp.json().catch(() => ({}));
+            if (mySeq !== zhipiReqSeq || !zhipiEnabled || currentSpineIndex !== zhipiChapterState.spineIndex) return;
+            if (resp.ok && data.status === "success") {
+              applyZhipiServerPayload(currentSpineIndex, data, { instant: true, incremental: false });
+            }
+          } catch (e) {
+            // 静默忽略翻查探测网络波动
+          }
+        } else {
+          zhipiChapterState.currentPageCovered = covered;
+          updateZhipiToggleUi();
+          refreshZhipiDrawerIfOpen();
+        }
+        return;
+      }
+
+      if (!covered) {
+        requestChapterAnnotations(currentSpineIndex, {
+          force: false,
+          manual: false,
+          maxChunks: 1,
+          prefetch: true,
+          reqSeq: zhipiReqSeq
+        });
+        return;
+      }
+
+      if (movedOutOfCurrentPage) {
+        const mySeq = zhipiReqSeq;
+        try {
+          const resp = await fetch(
+            `/api/study/books/${encodeURIComponent(bookId)}/annotations/${encodeURIComponent(String(currentSpineIndex))}?anchor_block_index=${encodeURIComponent(String(anchor))}&prefetch=1`,
+            { headers: { Accept: "application/json" } }
+          );
+          const data = await resp.json().catch(() => ({}));
+          if (mySeq !== zhipiReqSeq || !zhipiEnabled || currentSpineIndex !== zhipiChapterState.spineIndex) return;
+          if (resp.ok && data.status === "success") {
+            const hadMarksBefore = zhipiChapterState.marks.length > 0;
+            applyZhipiServerPayload(currentSpineIndex, data, {
+              instant: false,
+              incremental: hadMarksBefore
+            });
+          }
+        } catch (e) {
+          // 静默忽略滑动刷新网络波动
+        }
+      }
+    }, typeof delayMs === "number" ? delayMs : 750);
+  }
+
+  function isSpineOnCurrentSheet(spineIndex) {
+    return (
+      spineIndex === currentSpineIndex ||
+      Boolean(atlasEngine && typeof atlasEngine.hasMergedSpine === "function" && atlasEngine.hasMergedSpine(spineIndex))
+    );
+  }
+
+  function applyZhipiServerPayload(spineIndex, data, renderOpts) {
+    syncZhipiMetadataFromPayload(data);
+    const rawMarks = Array.isArray(data.marks) ? data.marks : [];
+    const marks = rawMarks.map((m) => (m && m.spine_index !== undefined ? m : Object.assign({}, m, { spine_index: spineIndex })));
+    const inProgress = Boolean(data.in_progress);
+    const complete = typeof data.complete === "boolean" ? data.complete : Boolean(data.cached);
+    const doneChunks = Number(data.done_chunks) || 0;
+    const totalChunks = Number(data.total_chunks) || 0;
+    const coveredRanges = Array.isArray(data.covered_ranges) ? data.covered_ranges : [];
+    const completedPages = Array.isArray(data.completed_pages)
+      ? data.completed_pages.map((n) => Number(n)).filter((n) => !Number.isNaN(n))
+      : [];
+    const pageIndex = Number(data.page_index) || 0;
+    const totalPages = Number(data.total_pages !== undefined ? data.total_pages : totalChunks) || 0;
+    const donePages = Number(data.done_pages !== undefined ? data.done_pages : doneChunks) || 0;
+    const currentPageCovered =
+      typeof data.current_page_covered === "boolean" ? data.current_page_covered : complete;
+    const currentPageRange =
+      Array.isArray(data.current_page_range) && data.current_page_range.length >= 2
+        ? [Number(data.current_page_range[0]) || 0, Number(data.current_page_range[1]) || 0]
+        : null;
+    const aheadReadyCount = Number(data.ahead_ready_count) || 0;
+    const activeChunkIndex =
+      data.active_chunk_index !== undefined && data.active_chunk_index !== null
+        ? Number(data.active_chunk_index)
+        : null;
+    const lastError = typeof data.last_error === "string" ? data.last_error : "";
+
+    zhipiChapterState = {
+      spineIndex,
+      cached: Boolean(data.cached || marks.length > 0),
+      complete,
+      inProgress,
+      doneChunks,
+      totalChunks,
+      coveredRanges,
+      completedPages,
+      pageIndex,
+      totalPages,
+      donePages,
+      currentPageCovered,
+      currentPageRange,
+      aheadReadyCount,
+      activeChunkIndex,
+      lastError,
+      marks,
+      model: data.model || "",
+      createdAt: data.created_at || "",
+      staleRefs: Boolean(data.stale_refs),
+      loading: inProgress,
+      fetched: true
+    };
+
+    const combinedMarks = zhipiExtraMergedMarks.length ? marks.concat(zhipiExtraMergedMarks) : marks;
+    if (zhipiEnabled && sketchEngine && combinedMarks.length > 0) {
+      const ro = renderOpts || {};
+      sketchEngine.render(combinedMarks, {
+        instant: Boolean(ro.instant),
+        incremental: Boolean(ro.incremental)
+      });
+    }
+    updateZhipiToggleUi();
+    refreshZhipiDrawerIfOpen();
+  }
+
+  function startZhipiPolling(spineIndex, mySeq, options) {
+    window.clearTimeout(zhipiPollTimer);
+    const opts = options || {};
+    const manual = Boolean(opts.manual);
+    const force = Boolean(opts.force);
+    const forcePrevCreatedAt = String(opts.forcePrevCreatedAt || "");
+    const anchorBlock = typeof opts.anchorBlockIndex === "number" ? opts.anchorBlockIndex : getCurrentTopBlockInfo().blockIndex;
+    let polls = 0;
+    const MAX_POLLS = 180; // 最长约 6.5 分钟
+
+    const tick = async () => {
+      if (mySeq !== zhipiReqSeq || !zhipiEnabled || !isSpineOnCurrentSheet(spineIndex)) {
+        return;
+      }
+      polls += 1;
+      try {
+        const resp = await fetch(
+          `/api/study/books/${encodeURIComponent(bookId)}/annotations/${encodeURIComponent(String(spineIndex))}?anchor_block_index=${encodeURIComponent(String(anchorBlock))}&prefetch=0`,
+          { headers: { Accept: "application/json" } }
+        );
+        const data = await resp.json().catch(() => ({}));
+        if (mySeq !== zhipiReqSeq || !zhipiEnabled || !isSpineOnCurrentSheet(spineIndex)) return;
+
+        if (!resp.ok || data.status !== "success") {
+          throw new Error(data.message || "查询朱批点校进度失败");
+        }
+
+        const stillOldForceCache =
+          force &&
+          Boolean(data.in_progress) &&
+          forcePrevCreatedAt &&
+          String(data.created_at || "") === forcePrevCreatedAt;
+
+        if (stillOldForceCache) {
+          // 重校尚未覆盖磁盘旧缓存前，仅刷新进度状态，不把被重校页的旧批注重画回来
+          zhipiChapterState.inProgress = true;
+          zhipiChapterState.loading = true;
+          zhipiChapterState.doneChunks = Number(data.done_chunks) || 0;
+          zhipiChapterState.totalChunks = Number(data.total_chunks) || zhipiChapterState.totalChunks;
+          zhipiChapterState.donePages = Number(data.done_pages !== undefined ? data.done_pages : data.done_chunks) || 0;
+          zhipiChapterState.totalPages = Number(data.total_pages !== undefined ? data.total_pages : data.total_chunks) || zhipiChapterState.totalPages;
+          if (data.active_chunk_index !== undefined && data.active_chunk_index !== null) {
+            zhipiChapterState.activeChunkIndex = Number(data.active_chunk_index);
+          }
+          updateZhipiToggleUi();
+          refreshZhipiDrawerIfOpen();
+        } else {
+          const hadMarksBefore = zhipiChapterState.marks.length > 0;
+          applyZhipiServerPayload(spineIndex, data, {
+            instant: false,
+            incremental: hadMarksBefore
+          });
+        }
+
+        if (data.in_progress && polls < MAX_POLLS) {
+          zhipiPollTimer = window.setTimeout(tick, 2200);
+          return;
+        }
+
+        // 本批次点校任务已结束
+        zhipiChapterState.inProgress = false;
+        zhipiChapterState.loading = false;
+        updateZhipiToggleUi();
+        refreshZhipiDrawerIfOpen();
+
+        const finalMarks = zhipiChapterState.marks;
+        const errMsg = zhipiChapterState.lastError;
+        if (errMsg && (manual || finalMarks.length === 0)) {
+          showToast(errMsg);
+        } else if (manual) {
+          const pTotal = Number(zhipiChapterState.totalPages || zhipiChapterState.totalChunks) || 1;
+          const pIdx = Math.min(pTotal, (Number(zhipiChapterState.pageIndex) || 0) + 1);
+          showToast(
+            force
+              ? `当前第 ${pIdx}/${pTotal} 逻辑页已重新点校`
+              : `当前第 ${pIdx}/${pTotal} 逻辑页已完成点校`
+          );
+        }
+      } catch (error) {
+        if (mySeq !== zhipiReqSeq || !zhipiEnabled || !isSpineOnCurrentSheet(spineIndex)) return;
+        if (polls < 3) {
+          zhipiPollTimer = window.setTimeout(tick, 3000);
+          return;
+        }
+        zhipiChapterState.inProgress = false;
+        zhipiChapterState.loading = false;
+        zhipiChapterState.lastError = (error && error.message) || "朱批点校连接中断，请稍后重试";
+        updateZhipiToggleUi();
+        refreshZhipiDrawerIfOpen();
+        if (manual || zhipiChapterState.marks.length === 0) {
+          showToast(zhipiChapterState.lastError);
+        }
+      }
+    };
+
+    zhipiPollTimer = window.setTimeout(tick, 1800);
+  }
+
+  async function requestChapterAnnotations(spineIndex, options) {
+    if (!bookId) return;
+    const opts = options || {};
+    const force = Boolean(opts.force);
+    const manual = Boolean(opts.manual);
+    const scope = opts.scope || (force ? "page" : "chapter");
+    const maxChunks = typeof opts.maxChunks === "number" ? opts.maxChunks : 1;
+    const wantPrefetch = opts.prefetch !== undefined ? Boolean(opts.prefetch) : !zhipiNavState.browsingMode;
+    const mySeq = typeof opts.reqSeq === "number" ? opts.reqSeq : ++zhipiReqSeq;
+    const prevCreatedAt = zhipiChapterState.spineIndex === spineIndex ? zhipiChapterState.createdAt : "";
+
+    stopZhipiTimers();
+    if (force) {
+      if (scope === "page" && Array.isArray(zhipiChapterState.currentPageRange) && zhipiChapterState.currentPageRange.length >= 2) {
+        const r0 = Number(zhipiChapterState.currentPageRange[0]);
+        const r1 = Number(zhipiChapterState.currentPageRange[1]);
+        const keptMarks = zhipiChapterState.marks.filter((m) => {
+          const bIdx = Number(m && m.block_index);
+          return Number.isNaN(bIdx) || bIdx < r0 || bIdx > r1;
+        });
+        zhipiChapterState.marks = keptMarks;
+        zhipiChapterState.currentPageCovered = false;
+        if (keptMarks.length > 0 && zhipiEnabled && sketchEngine) {
+          sketchEngine.render(keptMarks, { instant: true });
+        } else {
+          sketchEngine?.clear();
+        }
+      } else {
+        sketchEngine?.clear();
+        zhipiChapterState.marks = [];
+        zhipiChapterState.coveredRanges = [];
+        zhipiChapterState.complete = false;
+        zhipiChapterState.doneChunks = 0;
+        zhipiChapterState.currentPageCovered = false;
+      }
+    }
+    zhipiChapterState.loading = true;
+    zhipiChapterState.inProgress = true;
+    zhipiChapterState.lastError = "";
+    if (typeof opts.activeChunkIndex === "number" && !Number.isNaN(opts.activeChunkIndex)) {
+      zhipiChapterState.activeChunkIndex = opts.activeChunkIndex;
+    } else if (zhipiChapterState.activeChunkIndex === null && typeof zhipiChapterState.pageIndex === "number") {
+      zhipiChapterState.activeChunkIndex = zhipiChapterState.pageIndex;
+    }
+    updateZhipiToggleUi();
+    refreshZhipiDrawerIfOpen();
+
+    const anchorInfo = getCurrentTopBlockInfo();
+    const anchorBlockIndex =
+      typeof opts.anchorBlockIndex === "number" && !Number.isNaN(opts.anchorBlockIndex)
+        ? opts.anchorBlockIndex
+        : typeof anchorInfo.blockIndex === "number"
+          ? anchorInfo.blockIndex
+          : 0;
+
+    try {
+      const postBody = {
+        force,
+        async: true,
+        anchor_block_index: anchorBlockIndex,
+        max_chunks: maxChunks,
+        prefetch: wantPrefetch
+      };
+      if (force) {
+        postBody.scope = scope;
+      }
+
+      const resp = await fetch(
+        `/api/study/books/${encodeURIComponent(bookId)}/annotations/${encodeURIComponent(String(spineIndex))}`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-CSRF-Token": getCsrfToken()
+          },
+          body: JSON.stringify(postBody)
+        }
+      );
+      const data = await resp.json().catch(() => ({}));
+      if (mySeq !== zhipiReqSeq || !isSpineOnCurrentSheet(spineIndex)) return;
+
+      if (resp.status === 202 || data.status === "accepted" || data.in_progress) {
+        if (force) {
+          syncZhipiMetadataFromPayload(data);
+          zhipiChapterState.inProgress = true;
+          zhipiChapterState.loading = true;
+          zhipiChapterState.doneChunks = Number(data.done_chunks) || zhipiChapterState.doneChunks;
+          zhipiChapterState.totalChunks = Number(data.total_chunks) || zhipiChapterState.totalChunks;
+          zhipiChapterState.donePages =
+            Number(data.done_pages !== undefined ? data.done_pages : data.done_chunks) || zhipiChapterState.donePages;
+          zhipiChapterState.totalPages =
+            Number(data.total_pages !== undefined ? data.total_pages : data.total_chunks) || zhipiChapterState.totalPages;
+          if (Array.isArray(data.completed_pages)) {
+            zhipiChapterState.completedPages = data.completed_pages
+              .map((n) => Number(n))
+              .filter((n) => !Number.isNaN(n));
+          }
+          if (data.active_chunk_index !== undefined && data.active_chunk_index !== null) {
+            zhipiChapterState.activeChunkIndex = Number(data.active_chunk_index);
+          }
+          updateZhipiToggleUi();
+          refreshZhipiDrawerIfOpen();
+        } else {
+          const hadMarksBefore = zhipiChapterState.marks.length > 0;
+          applyZhipiServerPayload(spineIndex, Object.assign({}, data, { in_progress: true }), {
+            instant: true,
+            incremental: hadMarksBefore
+          });
+        }
+        startZhipiPolling(spineIndex, mySeq, {
+          manual,
+          force,
+          forcePrevCreatedAt: force ? prevCreatedAt : "",
+          anchorBlockIndex
+        });
+        return;
+      }
+
+      if (!resp.ok || data.status !== "success") {
+        throw new Error(data.message || "朱批点校服务暂未就绪，请稍后再试");
+      }
+
+      applyZhipiServerPayload(spineIndex, data, {
+        instant: false,
+        incremental: zhipiChapterState.marks.length > 0
+      });
+      if (manual) {
+        const pTotal = Number(zhipiChapterState.totalPages || zhipiChapterState.totalChunks) || 1;
+        const pIdx = Math.min(pTotal, (Number(zhipiChapterState.pageIndex) || 0) + 1);
+        showToast(
+          force
+            ? `当前第 ${pIdx}/${pTotal} 逻辑页已重新点校`
+            : `当前第 ${pIdx}/${pTotal} 逻辑页已完成点校`
+        );
+      }
+    } catch (error) {
+      if (mySeq !== zhipiReqSeq || !isSpineOnCurrentSheet(spineIndex)) return;
+      zhipiChapterState.loading = false;
+      zhipiChapterState.inProgress = false;
+      zhipiChapterState.lastError = (error && error.message) || "朱批点校服务暂未就绪，请稍后再试";
+      updateZhipiToggleUi();
+      refreshZhipiDrawerIfOpen();
+      if (manual || zhipiChapterState.marks.length === 0) {
+        showToast(zhipiChapterState.lastError);
+      }
+    }
+  }
+
+  async function loadZhipiForActiveSpines(activeSpines) {
+    const spines = Array.isArray(activeSpines) && activeSpines.length ? activeSpines : [currentSpineIndex];
+    zhipiExtraMergedMarks = [];
+
+    if (spines.length <= 1) {
+      return loadZhipiForChapter(spines[0]);
+    }
+
+    // 多卷合并模式（海德格尔原本 merge_spines）：挑选首个正文实质卷作为主点校卷，并并行拉取其余合并卷已有缓存朱批
+    const contentEl = document.getElementById("epubContent");
+    let primaryProseSpine = spines[0];
+    if (contentEl) {
+      for (let i = 0; i < spines.length; i++) {
+        const sec = contentEl.querySelector(`section[data-spine-idx="${spines[i]}"]`);
+        const txtLen = sec ? (sec.textContent || "").replace(/\s+/g, "").length : 0;
+        if (txtLen > 80) {
+          primaryProseSpine = spines[i];
+          break;
+        }
+      }
+    }
+
+    const siblingSpines = spines.filter((s) => s !== primaryProseSpine);
+    if (zhipiEnabled && bookId && siblingSpines.length) {
+      try {
+        const siblingPayloads = await Promise.all(
+          siblingSpines.map((sp) =>
+            fetch(
+              `/api/study/books/${encodeURIComponent(bookId)}/annotations/${encodeURIComponent(String(sp))}?anchor_block_index=0&prefetch=0`,
+              { headers: { Accept: "application/json" } }
+            )
+              .then((r) => (r.ok ? r.json() : null))
+              .catch(() => null)
+          )
+        );
+        const collected = [];
+        siblingPayloads.forEach((p, idx) => {
+          const sp = siblingSpines[idx];
+          if (p && p.status === "success" && Array.isArray(p.marks)) {
+            p.marks.forEach((m) => {
+              if (m) collected.push(Object.assign({}, m, { spine_index: sp }));
+            });
+          }
+        });
+        zhipiExtraMergedMarks = collected;
+      } catch (_e) {
+        zhipiExtraMergedMarks = [];
+      }
+    }
+
+    return loadZhipiForChapter(primaryProseSpine);
+  }
+
+  async function loadZhipiForChapter(spineIndex) {
+    stopZhipiTimers();
+    const mySeq = ++zhipiReqSeq;
+    if (!(atlasEngine && atlasEngine.hasMergedSpine(spineIndex) && zhipiExtraMergedMarks.length)) {
+      zhipiExtraMergedMarks = [];
+    }
+    zhipiChapterState = makeEmptyZhipiState(spineIndex);
+    updateZhipiToggleUi();
+    sketchEngine?.clear();
+
+    if (!zhipiEnabled || !bookId) {
+      refreshZhipiDrawerIfOpen();
+      return;
+    }
+
+    const topInfo = getCurrentTopBlockInfo();
+    const anchor = topInfo.spineIndex === spineIndex ? topInfo.blockIndex : 0;
+    const prefetchParam = zhipiNavState.browsingMode ? 0 : 1;
+
+    try {
+      const resp = await fetch(
+        `/api/study/books/${encodeURIComponent(bookId)}/annotations/${encodeURIComponent(String(spineIndex))}?anchor_block_index=${encodeURIComponent(String(anchor))}&prefetch=${prefetchParam}`,
+        { headers: { Accept: "application/json" } }
+      );
+      const data = await resp.json().catch(() => ({}));
+      if (mySeq !== zhipiReqSeq || !zhipiEnabled || !isSpineOnCurrentSheet(spineIndex)) return;
+      if (!resp.ok || data.status !== "success") return;
+
+      applyZhipiServerPayload(spineIndex, data, { instant: true, incremental: false });
+
+      // 场景 1：已有任务正在运行 -> 接回进度轮询，绝不重复发 POST
+      if (data.in_progress) {
+        startZhipiPolling(spineIndex, mySeq, { manual: false, force: false, anchorBlockIndex: anchor });
+        return;
+      }
+
+      // 场景 2：当前逻辑页已点校覆盖 -> 秒开完成（顺读态后端已顺手滑动预取后 2 页）
+      if (zhipiChapterState.currentPageCovered) {
+        return;
+      }
+
+      // 场景 3：临时翻查状态下当前页未点校 -> 绝不自动发 POST 或预取，提示“点此页”
+      if (zhipiNavState.browsingMode) {
+        updateZhipiToggleUi();
+        refreshZhipiDrawerIfOpen();
+        return;
+      }
+
+      // 场景 4：主线顺读状态下当前逻辑页未点校 -> 驻留 2200ms 后自动点校当前 1 个逻辑页 + 预取后 2 页
+      zhipiAutoTimer = window.setTimeout(() => {
+        if (mySeq !== zhipiReqSeq || !zhipiEnabled || !isSpineOnCurrentSheet(spineIndex)) return;
+        const latestInfo = getCurrentTopBlockInfo();
+        const latestAnchor = latestInfo.spineIndex === spineIndex ? latestInfo.blockIndex : 0;
+        if (isBlockCoveredByZhipi(latestAnchor, 0)) return;
+        requestChapterAnnotations(spineIndex, {
+          force: false,
+          manual: false,
+          maxChunks: 1,
+          prefetch: true,
+          anchorBlockIndex: latestAnchor,
+          reqSeq: mySeq
+        });
+      }, 2200);
+    } catch (error) {
+      // 静默处理网络偶发波动，不阻断正文阅读
+    } finally {
+      if (mySeq === zhipiReqSeq) {
+        refreshZhipiDrawerIfOpen();
+      }
+    }
+  }
+
+  async function addKnownTerm(rawTerm) {
+    if (!bookId) return;
+    const coreTerm = window.StudySketchEngine
+      ? window.StudySketchEngine.extractCoreTerm(rawTerm)
+      : String(rawTerm || "").trim();
+    if (!coreTerm) return;
+
+    const targetKey = window.StudySketchEngine
+      ? window.StudySketchEngine.normalizeTermKey(coreTerm)
+      : coreTerm.toLowerCase();
+    const prevTerms = zhipiKnownTerms.slice();
+    const alreadyExists = prevTerms.some((t) =>
+      window.StudySketchEngine
+        ? window.StudySketchEngine.normalizeTermKey(t) === targetKey
+        : String(t).trim().toLowerCase() === targetKey
+    );
+
+    if (!alreadyExists) {
+      zhipiKnownTerms = prevTerms.concat([coreTerm]);
+      sketchEngine?.setKnownTerms(zhipiKnownTerms);
+      if (document.getElementById("readerDrawer")?.classList.contains("is-open") && activeDrawerTab === "zhipi") {
+        renderDrawerBody();
+      }
+    }
+
+    try {
+      const resp = await fetch(`/api/study/books/${encodeURIComponent(bookId)}/known-terms`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-CSRF-Token": getCsrfToken()
+        },
+        body: JSON.stringify({ term: coreTerm })
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || data.status !== "success") {
+        throw new Error(data.message || "加入已掌握词库失败");
+      }
+      if (Array.isArray(data.known_terms)) {
+        zhipiKnownTerms = data.known_terms.slice();
+        sketchEngine?.setKnownTerms(zhipiKnownTerms);
+      }
+      if (document.getElementById("readerDrawer")?.classList.contains("is-open") && activeDrawerTab === "zhipi") {
+        renderDrawerBody();
+      }
+      showToast(`已将「${coreTerm}」加入已掌握词库`, {
+        actionLabel: "撤回",
+        duration: 3500,
+        onAction: () => removeKnownTerm(coreTerm, { undo: true })
+      });
+    } catch (error) {
+      zhipiKnownTerms = prevTerms;
+      sketchEngine?.setKnownTerms(prevTerms);
+      if (document.getElementById("readerDrawer")?.classList.contains("is-open") && activeDrawerTab === "zhipi") {
+        renderDrawerBody();
+      }
+      showToast((error && error.message) || "操作失败，请稍后重试");
+    }
+  }
+
+  async function removeKnownTerm(term, options) {
+    if (!bookId || !term) return;
+    const opts = options || {};
+    const targetKey = window.StudySketchEngine
+      ? window.StudySketchEngine.normalizeTermKey(term)
+      : String(term).trim().toLowerCase();
+    const prevTerms = zhipiKnownTerms.slice();
+
+    zhipiKnownTerms = prevTerms.filter((t) =>
+      window.StudySketchEngine
+        ? window.StudySketchEngine.normalizeTermKey(t) !== targetKey
+        : String(t).trim().toLowerCase() !== targetKey
+    );
+    sketchEngine?.setKnownTerms(zhipiKnownTerms);
+    if (document.getElementById("readerDrawer")?.classList.contains("is-open") && activeDrawerTab === "zhipi") {
+      renderDrawerBody();
+    }
+
+    try {
+      const resp = await fetch(`/api/study/books/${encodeURIComponent(bookId)}/known-terms`, {
+        method: "DELETE",
+        headers: {
+          "Content-Type": "application/json",
+          "X-CSRF-Token": getCsrfToken()
+        },
+        body: JSON.stringify({ term })
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || data.status !== "success") {
+        throw new Error(data.message || "移出已掌握词库失败");
+      }
+      if (Array.isArray(data.known_terms)) {
+        zhipiKnownTerms = data.known_terms.slice();
+        sketchEngine?.setKnownTerms(zhipiKnownTerms);
+      }
+      if (document.getElementById("readerDrawer")?.classList.contains("is-open") && activeDrawerTab === "zhipi") {
+        renderDrawerBody();
+      }
+      showToast(opts.undo ? `已撤回，恢复「${term}」的朱批显示` : `已将「${term}」移出已掌握词库`);
+    } catch (error) {
+      zhipiKnownTerms = prevTerms;
+      sketchEngine?.setKnownTerms(prevTerms);
+      if (document.getElementById("readerDrawer")?.classList.contains("is-open") && activeDrawerTab === "zhipi") {
+        renderDrawerBody();
+      }
+      showToast((error && error.message) || "移出失败，请稍后重试");
+    }
+  }
+
+  function handleMarkKnownFromPopover(mark) {
+    if (!mark) return;
+    const raw = mark.term || mark.quote || "";
+    addKnownTerm(raw);
+  }
+
+  function handleAskCompanionFromPopover(mark) {
+    if (!mark) return;
+    markUserActivity();
+    const quoteText = String(mark.quote || "").trim().slice(0, 1500);
+    const markSpine =
+      typeof mark.spine_index === "number" && !Number.isNaN(mark.spine_index) ? mark.spine_index : currentSpineIndex;
+    const chapTitle = ((currentChapterData && currentChapterData.title) || `第 ${markSpine + 1} 节`).slice(0, 120);
+
+    if (quoteText) {
+      const exists = pendingQuotes.some(
+        (q) => q && q.text === quoteText && Number(q.spine_index) === markSpine
+      );
+      if (!exists) {
+        if (pendingQuotes.length >= MAX_PENDING_QUOTES) {
+          showToast(`单次最多引用 ${MAX_PENDING_QUOTES} 条原文片段`);
+        } else {
+          pendingQuotes.push({
+            text: quoteText,
+            spine_index: markSpine,
+            block_index: Math.max(0, Number(mark.block_index) || 0),
+            chapter_title: chapTitle
+          });
+          renderPendingQuotes();
+        }
+      }
+    }
+
+    setCompanionOpen(true);
+    const input = document.getElementById("companionInput");
+    if (input) {
+      if (!input.value.trim()) {
+        const label = mark.term || mark.quote || "此处";
+        input.value = `关于「${label}」，我想再深聊一下：`;
+        autoResizeCompanionInput();
+      }
+      window.setTimeout(() => {
+        input.focus();
+        const len = input.value.length;
+        if (typeof input.setSelectionRange === "function") {
+          input.setSelectionRange(len, len);
+        }
+      }, 80);
+    }
+  }
+
+  function triggerManualLogicalPageZhipi(startBlock, pageIndex) {
+    if (!currentChapterData) return;
+    const anchor =
+      typeof startBlock === "number" && !Number.isNaN(startBlock)
+        ? startBlock
+        : getCurrentTopBlockInfo().blockIndex;
+    markUserActivity();
+    if (!zhipiEnabled) {
+      zhipiEnabled = true;
+      saveZhipiEnabled(true);
+      sketchEngine?.setVisible(true);
+    }
+    exitBrowsingModeToCurrent(anchor);
+    if (typeof pageIndex === "number" && !Number.isNaN(pageIndex)) {
+      zhipiChapterState.activeChunkIndex = pageIndex;
+    }
+    updateZhipiToggleUi();
+    refreshZhipiDrawerIfOpen();
+    const seq = ++zhipiReqSeq;
+    requestChapterAnnotations(currentSpineIndex, {
+      force: false,
+      scope: "page",
+      maxChunks: 1,
+      prefetch: true,
+      manual: true,
+      anchorBlockIndex: anchor,
+      activeChunkIndex: typeof pageIndex === "number" && !Number.isNaN(pageIndex) ? pageIndex : undefined,
+      reqSeq: seq
+    });
+  }
+
+  function triggerManualCurrentPageZhipi() {
+    if (!currentChapterData) return;
+    markUserActivity();
+    if (!zhipiEnabled) {
+      zhipiEnabled = true;
+      saveZhipiEnabled(true);
+      sketchEngine?.setVisible(true);
+    }
+    const anchor = getCurrentTopBlockInfo().blockIndex;
+    exitBrowsingModeToCurrent(anchor);
+    updateZhipiToggleUi();
+    refreshZhipiDrawerIfOpen();
+    const seq = ++zhipiReqSeq;
+    requestChapterAnnotations(currentSpineIndex, {
+      force: false,
+      scope: "page",
+      maxChunks: 1,
+      prefetch: true,
+      manual: true,
+      reqSeq: seq
+    });
+  }
+
+  function handleZhipiToggleBtnClick() {
+    if (isZhipiBrowsingPromptState()) {
+      triggerManualCurrentPageZhipi();
+      return;
+    }
+    toggleZhipiEnabled();
+  }
+
+  function toggleZhipiEnabled() {
+    markUserActivity();
+    zhipiEnabled = !zhipiEnabled;
+    saveZhipiEnabled(zhipiEnabled);
+
+    if (!zhipiEnabled) {
+      stopZhipiTimers();
+      zhipiReqSeq += 1;
+      zhipiChapterState.loading = false;
+      zhipiChapterState.inProgress = false;
+      sketchEngine?.setVisible(false);
+      updateZhipiToggleUi();
+      refreshZhipiDrawerIfOpen();
+      showToast("已隐藏朱批，恢复纯净纸页");
+      return;
+    }
+
+    sketchEngine?.setVisible(true);
+    updateZhipiToggleUi();
+    if (zhipiChapterState.spineIndex === currentSpineIndex && zhipiChapterState.currentPageCovered && zhipiChapterState.marks.length > 0) {
+      const combined = zhipiExtraMergedMarks.length
+        ? zhipiChapterState.marks.concat(zhipiExtraMergedMarks)
+        : zhipiChapterState.marks;
+      sketchEngine?.render(combined, { instant: true });
+    } else if (currentChapterData) {
+      loadZhipiForActiveSpines(atlasEngine ? atlasEngine.getActiveSpines() : [currentSpineIndex]);
+    }
+    showToast("已开启书页朱批");
+  }
+
+  async function saveReferenceBookIds(nextIds) {
+    if (!bookId || zhipiRefSaving) return;
+
+    const normalizedIds = Array.from(
+      new Set(
+        (Array.isArray(nextIds) ? nextIds : [])
+          .map((id) => String(id).trim())
+          .filter((id) => id && id !== String(bookId))
+      )
+    ).slice(0, 2);
+
+    zhipiRefSaving = true;
+    const picker = document.getElementById("zhipiRefPicker");
+    if (picker) {
+      picker.classList.add("is-saving");
+      picker.querySelectorAll('input[type="checkbox"]').forEach((input) => {
+        input.disabled = true;
+      });
+    }
+
+    try {
+      const resp = await fetch(`/api/study/books/${encodeURIComponent(bookId)}`, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          "X-CSRF-Token": getCsrfToken()
+        },
+        body: JSON.stringify({ reference_book_ids: normalizedIds })
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || data.status !== "success" || !data.book) {
+        throw new Error(data.message || "保存参考书失败，请稍后重试");
+      }
+
+      const updatedBook = data.book;
+      zhipiReferenceBooks = Array.isArray(updatedBook.reference_books)
+        ? updatedBook.reference_books.slice()
+        : [];
+      bootBook.reference_book_ids = Array.isArray(updatedBook.reference_book_ids)
+        ? updatedBook.reference_book_ids.slice()
+        : normalizedIds;
+      bootBook.reference_books = zhipiReferenceBooks.slice();
+      updateRefEarBadge();
+      zhipiChapterState.staleRefs = true;
+      showToast(
+        zhipiReferenceBooks.length
+          ? "参考书已更新，可重新生成当前页批注以加入原著对照"
+          : "已取消参考书关联"
+      );
+    } catch (error) {
+      showToast((error && error.message) || "保存参考书失败，请稍后重试");
+    } finally {
+      zhipiRefSaving = false;
+      refreshZhipiDrawerIfOpen();
+    }
+  }
+
+  function renderZhipiDrawerBody(body) {
+    const wrap = el("div", "zhipi-drawer-panel");
+
+    // 1. 参考书（最多 2 本）
+    const selectedRefIds = zhipiReferenceBooks.length
+      ? zhipiReferenceBooks.map((rb) => String(rb.id))
+      : Array.isArray(bootBook.reference_book_ids)
+      ? bootBook.reference_book_ids.map(String)
+      : [];
+    const selectedSet = new Set(selectedRefIds);
+
+    const secRefs = el("section", "zhipi-drawer-sec");
+    const refsHead = el("div", "zhipi-drawer-sec-head");
+    refsHead.appendChild(el("h3", "zhipi-drawer-title", "参考书（最多 2 本）"));
+    refsHead.appendChild(el("span", "zhipi-drawer-count", `${selectedRefIds.length}/2`));
+    secRefs.appendChild(refsHead);
+    secRefs.appendChild(
+      el("p", "zhipi-drawer-meta", "勾选书房里的原著或资料书后，书页批注与侧边问答会自动对照原文。")
+    );
+
+    if (shelfBooks.length > 0) {
+      const picker = el("div", `zhipi-ref-picker${zhipiRefSaving ? " is-saving" : ""}`);
+      picker.id = "zhipiRefPicker";
+      shelfBooks.forEach((sb) => {
+        const sbId = String(sb.id);
+        const isChecked = selectedSet.has(sbId);
+        const item = el("label", `zhipi-ref-check-item${isChecked ? " is-checked" : ""}`);
+
+        const cb = document.createElement("input");
+        cb.type = "checkbox";
+        cb.value = sbId;
+        cb.checked = isChecked;
+        cb.disabled = zhipiRefSaving;
+        cb.addEventListener("change", () => {
+          if (zhipiRefSaving) {
+            cb.checked = isChecked;
+            return;
+          }
+          const currentIds = zhipiReferenceBooks.length
+            ? zhipiReferenceBooks.map((rb) => String(rb.id))
+            : Array.isArray(bootBook.reference_book_ids)
+            ? bootBook.reference_book_ids.map(String)
+            : [];
+          if (cb.checked) {
+            if (currentIds.length >= 2 && !currentIds.includes(sbId)) {
+              cb.checked = false;
+              showToast("最多选 2 本参考书");
+              return;
+            }
+            item.classList.add("is-checked");
+            const nextIds = currentIds.includes(sbId) ? currentIds : currentIds.concat(sbId);
+            saveReferenceBookIds(nextIds);
+          } else {
+            item.classList.remove("is-checked");
+            const nextIds = currentIds.filter((id) => id !== sbId);
+            saveReferenceBookIds(nextIds);
+          }
+        });
+
+        const info = el("span", "zhipi-ref-check-info");
+        info.appendChild(el("span", "zhipi-ref-book-name", `《${sb.title || "未命名书卷"}》`));
+        if (sb.author) {
+          info.appendChild(el("span", "zhipi-ref-book-author", sb.author));
+        }
+
+        item.appendChild(cb);
+        item.appendChild(info);
+        picker.appendChild(item);
+      });
+      secRefs.appendChild(picker);
+    } else {
+      secRefs.appendChild(
+        el("p", "zhipi-drawer-empty", "书房里暂无其他书。先上传参考书 EPUB 后，即可在这里直接勾选。")
+      );
+      const uploadLink = el("a", "btn-ink-ghost zhipi-upload-ref-link", "去书房上传");
+      uploadLink.href = "/study";
+      secRefs.appendChild(uploadLink);
+    }
+    wrap.appendChild(secRefs);
+
+    // 2. 当前页批注
+    const secStatus = el("section", "zhipi-drawer-sec");
+    const statusHead = el("div", "zhipi-drawer-sec-head");
+    statusHead.appendChild(el("h3", "zhipi-drawer-title", "当前页批注"));
+    const switchBtn = el(
+      "button",
+      `zhipi-drawer-switch${zhipiEnabled ? " is-on" : ""}`,
+      zhipiEnabled ? "关闭批注" : "开启批注"
+    );
+    switchBtn.type = "button";
+    switchBtn.id = "zhipiDrawerToggleBtn";
+    switchBtn.addEventListener("click", () => {
+      toggleZhipiEnabled();
+      refreshZhipiDrawerIfOpen();
+    });
+    statusHead.appendChild(switchBtn);
+    secStatus.appendChild(statusHead);
+
+    const stats = sketchEngine ? sketchEngine.getStats() : { total: zhipiChapterState.marks.length, visible: zhipiChapterState.marks.length, filtered: 0 };
+    const isBusy = Boolean(zhipiChapterState.loading || zhipiChapterState.inProgress);
+    const totalPagesCount = Number(zhipiChapterState.totalPages || zhipiChapterState.totalChunks) || 0;
+    const pageDisplayIdx = totalPagesCount > 0
+      ? Math.min(totalPagesCount, (Number(zhipiChapterState.pageIndex) || 0) + 1)
+      : 1;
+    const aheadReady = Math.max(0, Math.min(2, Number(zhipiChapterState.aheadReadyCount) || 0));
+
+    let statusDesc = "尚未生成当前页批注";
+    if (!zhipiEnabled) {
+      statusDesc = "当前已关闭书页批注";
+    } else if (isBusy) {
+      statusDesc = "正在生成当前页批注…";
+    } else if (zhipiNavState.browsingMode && !zhipiChapterState.currentPageCovered) {
+      statusDesc = "翻查模式，当前页未自动批注";
+    } else if (zhipiChapterState.currentPageCovered) {
+      statusDesc = totalPagesCount > 0
+        ? `第 ${pageDisplayIdx} / ${totalPagesCount} 页已批注 · 已预备后 ${aheadReady} 页`
+        : `当前页已批注 · 已预备后 ${aheadReady} 页`;
+    }
+    secStatus.appendChild(el("p", "zhipi-drawer-meta", statusDesc));
+
+    if (zhipiEnabled && zhipiChapterState.currentPageCovered) {
+      const markSummary = stats.filtered > 0
+        ? `本页已显示 ${stats.visible} 条批注（已忽略 ${stats.filtered} 个词），向后翻页会自动预备后 2 页。`
+        : `本页已显示 ${stats.visible} 条批注，向后翻页会自动预备后 2 页。`;
+      secStatus.appendChild(el("p", "zhipi-drawer-empty", markSummary));
+    } else if (zhipiEnabled && zhipiNavState.browsingMode && !zhipiChapterState.currentPageCovered) {
+      secStatus.appendChild(
+        el("p", "zhipi-drawer-empty", "已暂停自动批注以节省额度；点下方按钮或继续往下阅读会自动恢复。")
+      );
+    }
+
+    if (zhipiChapterState.lastError) {
+      secStatus.appendChild(
+        el("p", "zhipi-drawer-stale", `上次生成未完成：${zhipiChapterState.lastError}`)
+      );
+    }
+
+    if (zhipiChapterState.staleRefs) {
+      secStatus.appendChild(
+        el("p", "zhipi-drawer-stale", "参考书已变更，可重新生成当前页批注以加入原文对照")
+      );
+    }
+
+    const needInitialAnnotate = !zhipiChapterState.currentPageCovered;
+    const actionLabel = isBusy
+      ? "生成中…"
+      : (needInitialAnnotate ? "生成当前页批注" : "重新生成当前页批注");
+    const reBtn = el("button", "btn-ink-ghost zhipi-reannotate-btn", actionLabel);
+    reBtn.type = "button";
+    reBtn.id = "zhipiReannotateBtn";
+    reBtn.disabled = isBusy || !currentChapterData;
+    reBtn.addEventListener("click", () => {
+      if (!currentChapterData) return;
+      markUserActivity();
+      if (!zhipiEnabled) {
+        zhipiEnabled = true;
+        saveZhipiEnabled(true);
+        sketchEngine?.setVisible(true);
+      }
+      const anchor = getCurrentTopBlockInfo().blockIndex;
+      exitBrowsingModeToCurrent(anchor);
+      updateZhipiToggleUi();
+      const seq = ++zhipiReqSeq;
+      requestChapterAnnotations(currentSpineIndex, {
+        force: !needInitialAnnotate,
+        scope: "page",
+        maxChunks: 1,
+        prefetch: true,
+        manual: true,
+        reqSeq: seq
+      });
+    });
+    secStatus.appendChild(reBtn);
+    wrap.appendChild(secStatus);
+
+    // 3. 已忽略词
+    const secKnown = el("section", "zhipi-drawer-sec");
+    const knownHead = el("div", "zhipi-drawer-sec-head");
+    knownHead.appendChild(el("h3", "zhipi-drawer-title", "已忽略词"));
+    knownHead.appendChild(el("span", "zhipi-drawer-count", `${zhipiKnownTerms.length} 词`));
+    secKnown.appendChild(knownHead);
+
+    if (!zhipiKnownTerms.length) {
+      secKnown.appendChild(
+        el("p", "zhipi-drawer-empty", "暂无已忽略词。点开书页批注后点「已掌握 · 不再提示」即可加入。")
+      );
+    } else {
+      const chipWrap = el("div", "zhipi-known-chips");
+      zhipiKnownTerms.forEach((term) => {
+        const chip = el("span", "zhipi-known-chip");
+        chip.appendChild(el("span", "zhipi-known-text", term));
+        const delBtn = el("button", "zhipi-known-del", "×");
+        delBtn.type = "button";
+        delBtn.title = `恢复「${term}」的批注显示`;
+        delBtn.setAttribute("aria-label", `移出已忽略词「${term}」`);
+        delBtn.addEventListener("click", () => removeKnownTerm(term, { undo: false }));
+        chip.appendChild(delBtn);
+        chipWrap.appendChild(chip);
+      });
+      secKnown.appendChild(chipWrap);
+    }
+    wrap.appendChild(secKnown);
+
+    body.appendChild(wrap);
   }
 
   // ============================================================
@@ -1376,7 +3023,57 @@
   }
 
   function isMobileCompanionViewport() {
-    return Boolean(window.matchMedia && window.matchMedia("(max-width: 1040px)").matches);
+    return Boolean(window.matchMedia && window.matchMedia("(max-width: 640px)").matches);
+  }
+
+  function isFoldSplitViewport() {
+    return Boolean(window.matchMedia && window.matchMedia("(min-width: 641px) and (max-width: 1040px)").matches);
+  }
+
+  let lastCompanionVvHeight = 0;
+  let foldRelayoutTimer = null;
+
+  function syncCompanionVisualViewport() {
+    const appEl = document.getElementById("studyReaderApp");
+    if (!appEl) return;
+
+    const isNarrow = isMobileCompanionViewport() || isFoldSplitViewport();
+    if (!companionOpen || !isNarrow) {
+      appEl.style.removeProperty("--companion-vp-top");
+      appEl.style.removeProperty("--companion-vp-height");
+      lastCompanionVvHeight = 0;
+      return;
+    }
+
+    const topbarEl = document.querySelector(".reader-topbar");
+    const topbarRect = topbarEl ? topbarEl.getBoundingClientRect() : null;
+    const headerHeight = topbarRect && topbarRect.height > 0 ? Math.round(topbarRect.height) : 54;
+
+    const vv = window.visualViewport;
+    const layoutH = window.innerHeight || document.documentElement.clientHeight || 720;
+    const vvTop = vv && typeof vv.offsetTop === "number" ? Math.max(0, Math.round(vv.offsetTop)) : 0;
+    const vvHeight = vv && typeof vv.height === "number" ? Math.max(180, Math.round(vv.height)) : layoutH;
+
+    const headerBottom = topbarRect ? Math.max(0, Math.round(topbarRect.bottom)) : headerHeight;
+    const panelTop = Math.max(vvTop, headerBottom || headerHeight);
+    const panelHeight = Math.max(160, vvTop + vvHeight - panelTop);
+
+    appEl.style.setProperty("--companion-vp-top", `${panelTop}px`);
+    appEl.style.setProperty("--companion-vp-height", `${panelHeight}px`);
+
+    const inputEl = document.getElementById("companionInput");
+    const isInputFocused = Boolean(inputEl && document.activeElement === inputEl);
+    const shrunkByDelta = lastCompanionVvHeight > 0 && lastCompanionVvHeight - vvHeight > 80;
+    const shrunkVsLayout = layoutH - vvHeight > 100;
+    if (isInputFocused && (shrunkByDelta || shrunkVsLayout)) {
+      const msgList = document.getElementById("companionMessages");
+      if (msgList) {
+        window.requestAnimationFrame(() => {
+          msgList.scrollTo({ top: msgList.scrollHeight, behavior: "smooth" });
+        });
+      }
+    }
+    lastCompanionVvHeight = vvHeight;
   }
 
   function syncCompanionMobileLock() {
@@ -1393,7 +3090,7 @@
     const clampedDrawerW = Math.max(COMPANION_MIN_W, Math.min(COMPANION_MAX_W, Math.round(companionWidth), Math.floor(vw * 0.48)));
     appEl.style.setProperty("--companion-width", `${clampedDrawerW}px`);
 
-    if (!companionOpen || isMobileCompanionViewport()) {
+    if (!companionOpen || isMobileCompanionViewport() || isFoldSplitViewport()) {
       appEl.style.setProperty("--companion-shift-x", "0px");
       return;
     }
@@ -2169,12 +3866,13 @@
     scheduleNext();
   }
 
-  async function sendCompanionMessage() {
+  async function sendCompanionMessage(overrideText) {
     if (companionBusy || !bookId) return;
     const input = document.getElementById("companionInput");
     if (!input) return;
 
-    const rawText = input.value;
+    const hasOverride = typeof overrideText === "string" && overrideText.trim().length > 0;
+    const rawText = hasOverride ? overrideText : input.value;
     const cleaned = rawText.trim();
     if (!cleaned && pendingQuotes.length === 0) {
       showToast("请先写下想法或引用正文片段");
@@ -2208,21 +3906,30 @@
     renderCompanionMessages([buildPendingCompanionMessage({ fallbackText: pendingText })]);
 
     try {
+      const chatPayload = {
+        message: cleaned,
+        quotes: draftQuotes,
+        current_chapter: {
+          spine_index: currentSpineIndex,
+          chapter_title: (currentChapterData && currentChapterData.title) || ""
+        },
+        async: true
+      };
+      const atlasCtx =
+        atlasEngine && typeof atlasEngine.getCompanionUnitContext === "function"
+          ? atlasEngine.getCompanionUnitContext()
+          : null;
+      if (atlasCtx) {
+        chatPayload.atlas_unit_context = atlasCtx;
+      }
+
       const resp = await fetch(`/api/study/books/${encodeURIComponent(bookId)}/companion/chat`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           "X-CSRF-Token": getCsrfToken()
         },
-        body: JSON.stringify({
-          message: cleaned,
-          quotes: draftQuotes,
-          current_chapter: {
-            spine_index: currentSpineIndex,
-            chapter_title: (currentChapterData && currentChapterData.title) || ""
-          },
-          async: true
-        })
+        body: JSON.stringify(chatPayload)
       });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok || data.status === "error") {
@@ -2359,6 +4066,7 @@
   function setCompanionOpen(open) {
     const nextOpen = Boolean(open);
     const isMobileOverlay = isMobileCompanionViewport();
+    const isFoldSplit = isFoldSplitViewport();
 
     companionOpen = nextOpen;
     const appEl = document.getElementById("studyReaderApp");
@@ -2379,8 +4087,28 @@
     }
     syncCompanionMobileLock();
     updateCompanionLayoutShift();
-    if (nextOpen && isMobileOverlay) {
+    syncCompanionVisualViewport();
+    if ((nextOpen && isMobileOverlay) || isFoldSplit) {
       hideSelectionPop();
+    }
+    if (isFoldSplit) {
+      sketchEngine?.closePopover();
+      const anchorBlock = getCurrentTopBlockInfo().blockIndex;
+      if (prefs.flow === "paged") {
+        window.requestAnimationFrame(() => {
+          recalculatePagination({ targetBlockIdx: anchorBlock, animate: false });
+        });
+      }
+      scheduleZhipiRelayout(320);
+      window.clearTimeout(foldRelayoutTimer);
+      foldRelayoutTimer = window.setTimeout(() => {
+        if (prefs.flow === "paged") {
+          recalculatePagination({ targetBlockIdx: getCurrentTopBlockInfo().blockIndex, animate: false });
+        }
+        if (zhipiEnabled && sketchEngine) {
+          sketchEngine.relayout();
+        }
+      }, 360);
     }
 
     if (nextOpen && !companionLoaded && bookId) {
@@ -2391,6 +4119,34 @@
   function hideSelectionPop() {
     const pop = document.getElementById("readerSelectionPop");
     if (pop) pop.hidden = true;
+  }
+
+  function positionSelectionPop(pop, rect) {
+    if (!pop || !rect) return;
+    const vw = window.innerWidth || document.documentElement.clientWidth || 1024;
+    const vv = window.visualViewport;
+    const vh = (vv && typeof vv.height === "number" ? vv.height : window.innerHeight) || 768;
+    const placeBelow = rect.top < 112 && rect.bottom + 56 < vh;
+    pop.classList.toggle("is-below", placeBelow);
+
+    pop.style.visibility = "hidden";
+    pop.hidden = false;
+    const popW = pop.offsetWidth || 136;
+    const halfW = Math.ceil(popW / 2);
+
+    const minLeftEdge = 10;
+    const maxLeftEdge =
+      isFoldSplitViewport() && companionOpen
+        ? Math.max(minLeftEdge, Math.floor(vw * 0.5) - popW - 10)
+        : Math.max(minLeftEdge, vw - popW - 10);
+    const desiredLeftEdge = rect.left + rect.width / 2 - halfW;
+    const clampedLeftEdge = Math.max(minLeftEdge, Math.min(maxLeftEdge, desiredLeftEdge));
+
+    pop.style.left = `${Math.round(clampedLeftEdge + halfW)}px`;
+    pop.style.top = placeBelow
+      ? `${Math.min(vh - 54, Math.max(60, rect.bottom))}px`
+      : `${Math.max(60, rect.top)}px`;
+    pop.style.visibility = "";
   }
 
   function evaluateReaderSelection() {
@@ -2420,11 +4176,16 @@
     const anchorElem = anchorNode.nodeType === 1 ? anchorNode : anchorNode.parentElement;
     const blockEl = anchorElem ? anchorElem.closest("[data-block-idx]") : null;
     const blockIndex = blockEl ? Math.max(0, parseInt(blockEl.getAttribute("data-block-idx") || "0", 10) || 0) : 0;
-    const chapterTitle = (currentChapterData && currentChapterData.title) || `第 ${currentSpineIndex + 1} 节`;
+    const sAttr = blockEl ? blockEl.getAttribute("data-spine-idx") : null;
+    const selSpine =
+      sAttr !== null && sAttr !== "" && !Number.isNaN(parseInt(sAttr, 10))
+        ? Math.max(0, parseInt(sAttr, 10))
+        : currentSpineIndex;
+    const chapterTitle = (currentChapterData && currentChapterData.title) || `第 ${selSpine + 1} 节`;
 
     lastSelectionContext = {
       text: text.slice(0, 1500),
-      spine_index: currentSpineIndex,
+      spine_index: selSpine,
       block_index: blockIndex,
       chapter_title: chapterTitle.slice(0, 120)
     };
@@ -2436,13 +4197,7 @@
       return;
     }
 
-    const placeBelow = rect.top < 112 && rect.bottom + 56 < window.innerHeight;
-    pop.classList.toggle("is-below", placeBelow);
-    pop.style.left = `${Math.min(window.innerWidth - 78, Math.max(78, rect.left + rect.width / 2))}px`;
-    pop.style.top = placeBelow
-      ? `${Math.min(window.innerHeight - 54, Math.max(60, rect.bottom))}px`
-      : `${Math.max(60, rect.top)}px`;
-    pop.hidden = false;
+    positionSelectionPop(pop, rect);
   }
 
   function jumpToCompanionQuoteRef(quoteRef) {
@@ -2465,7 +4220,7 @@
       markUserActivity();
       setCompanionOpen(!companionOpen);
     });
-    document.getElementById("companionSendBtn")?.addEventListener("click", sendCompanionMessage);
+    document.getElementById("companionSendBtn")?.addEventListener("click", () => sendCompanionMessage());
 
     const inputEl = document.getElementById("companionInput");
     if (inputEl) {
@@ -2474,6 +4229,10 @@
       });
       inputEl.addEventListener("compositionend", () => {
         companionComposing = false;
+      });
+      inputEl.addEventListener("focus", () => {
+        window.setTimeout(syncCompanionVisualViewport, 120);
+        window.setTimeout(syncCompanionVisualViewport, 300);
       });
       inputEl.addEventListener("input", () => {
         markUserActivity();
@@ -2487,6 +4246,11 @@
         }
       });
       window.requestAnimationFrame(autoResizeCompanionInput);
+    }
+
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener("resize", syncCompanionVisualViewport);
+      window.visualViewport.addEventListener("scroll", syncCompanionVisualViewport);
     }
 
     const msgList = document.getElementById("companionMessages");
@@ -2590,7 +4354,7 @@
         saveCompanionWidth(companionWidth);
       };
       resizeHandle.addEventListener("mousedown", (e) => {
-        if (isMobileCompanionViewport()) return;
+        if (isMobileCompanionViewport() || isFoldSplitViewport()) return;
         dragging = true;
         resizeHandle.classList.add("is-dragging");
         document.getElementById("studyReaderApp")?.classList.add("is-resizing-companion");
@@ -2612,6 +4376,9 @@
   // 8. 事件绑定与启动
   // ============================================================
   function bindEvents() {
+    // 顶栏朱批开关 / 翻查提示「点此页」
+    document.getElementById("zhipiToggleBtn")?.addEventListener("click", handleZhipiToggleBtnClick);
+
     // 顶栏拉绳台灯
     document.getElementById("readerLampToggle")?.addEventListener("click", toggleThemeWithLamp);
 
@@ -2624,10 +4391,14 @@
     // 左侧耳签与抽屉
     document.getElementById("earTocBtn")?.addEventListener("click", () => openDrawer("toc"));
     document.getElementById("earBmBtn")?.addEventListener("click", () => openDrawer("bookmarks"));
+    document.getElementById("earRefBtn")?.addEventListener("click", () => openDrawer("zhipi"));
+    document.getElementById("earAtlasBtn")?.addEventListener("click", () => openDrawer("atlas"));
     document.getElementById("drawerBackdrop")?.addEventListener("click", closeDrawer);
     document.getElementById("closeDrawerBtn")?.addEventListener("click", closeDrawer);
     document.getElementById("drawerTabToc")?.addEventListener("click", () => switchDrawerTab("toc"));
     document.getElementById("drawerTabBm")?.addEventListener("click", () => switchDrawerTab("bookmarks"));
+    document.getElementById("drawerTabZhipi")?.addEventListener("click", () => switchDrawerTab("zhipi"));
+    document.getElementById("drawerTabAtlas")?.addEventListener("click", () => switchDrawerTab("atlas"));
 
     // 右上角朱砂丝带落签
     document.getElementById("sheetBookmarkBtn")?.addEventListener("click", toggleBookmarkPopover);
@@ -2686,21 +4457,31 @@
         applyTypographyVars(false);
 
         if (nextFlow === "paged") {
+          atlasEngine?.notifyFlowChanged();
           window.requestAnimationFrame(() => {
             recalculatePagination({
               targetBlockIdx: anchorInfo.blockIndex,
+              targetSpineIdx: anchorInfo.spineIndex,
               targetRatio: anchorRatio,
               animate: false
             });
+            scheduleZhipiRelayout(60);
           });
         } else {
           resetTrackColumns();
+          atlasEngine?.notifyFlowChanged();
           window.requestAnimationFrame(() => {
             const contentEl = document.getElementById("epubContent");
-            const blockEl = contentEl && contentEl.querySelector(`[data-block-idx="${anchorInfo.blockIndex}"]`);
+            const blockEl =
+              contentEl &&
+              (contentEl.querySelector(
+                `[data-spine-idx="${anchorInfo.spineIndex}"][data-block-idx="${anchorInfo.blockIndex}"]:not(.is-atlas-unit-hidden)`
+              ) ||
+                contentEl.querySelector(`[data-block-idx="${anchorInfo.blockIndex}"]:not(.is-atlas-unit-hidden)`));
             if (blockEl) {
               blockEl.scrollIntoView({ behavior: "instant", block: "start" });
             }
+            scheduleZhipiRelayout(60);
           });
         }
         showToast(nextFlow === "paged" ? "已切换为展页翻阅" : "已切换为长卷滚动");
@@ -2765,6 +4546,7 @@
                 const target = findAnchorElement(contentEl, hashPart);
                 if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
               }
+              scheduleLongChapterZhipiCheck(200);
             }
           } else {
             loadAndRenderChapter(targetSpine, { targetAnchor: hashPart || null });
@@ -2783,33 +4565,41 @@
           const target = findAnchorElement(contentEl, hashPart);
           if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
         }
+        scheduleLongChapterZhipiCheck(200);
       }
     });
 
     contentEl?.addEventListener(
       "load",
       (e) => {
-        if (e.target && e.target.tagName === "IMG" && prefs.flow === "paged") {
-          window.clearTimeout(resizeTimer);
-          resizeTimer = window.setTimeout(() => {
-            const anchor = getCurrentTopBlockInfo().blockIndex;
-            recalculatePagination({ targetBlockIdx: anchor, animate: false });
-          }, 120);
+        if (e.target && e.target.tagName === "IMG") {
+          if (prefs.flow === "paged") {
+            window.clearTimeout(resizeTimer);
+            resizeTimer = window.setTimeout(() => {
+              const anchor = getCurrentTopBlockInfo().blockIndex;
+              recalculatePagination({ targetBlockIdx: anchor, animate: false });
+              scheduleZhipiRelayout(40);
+            }, 120);
+          } else {
+            scheduleZhipiRelayout(80);
+          }
         }
       },
       true
     );
 
-    // 滚动监听（长卷模式进度条 & 防抖续读保存 & 清除旧高亮）
+    // 滚动监听（长卷模式进度条 & 防抖续读保存 & 清除旧高亮 & 自动收起朱批小笺）
     window.addEventListener(
       "scroll",
       () => {
         markUserActivity();
+        sketchEngine?.closePopover();
         if (prefs.flow === "scroll") {
           updateBottomRail();
           if (Date.now() > suppressScrollDirtyUntil && currentChapterData) {
             progressDirty = true;
             scheduleProgressSave(1200);
+            scheduleLongChapterZhipiCheck(750);
           }
           if (highlightedBlockIdx !== null && !pendingHighlightClear) {
             pendingHighlightClear = true;
@@ -2819,16 +4609,22 @@
       { passive: true }
     );
 
-    // 窗口缩放重排分页 & 同步边批智能避让与移动端滚动锁
+    // 窗口缩放重排分页 & 同步边批智能避让与移动端滚动锁 & 重算朱批圈线
     window.addEventListener("resize", () => {
       syncCompanionMobileLock();
       updateCompanionLayoutShift();
-      if (prefs.flow !== "paged") return;
+      syncCompanionVisualViewport();
+      sketchEngine?.closePopover();
+      if (prefs.flow !== "paged") {
+        scheduleZhipiRelayout(80);
+        return;
+      }
       window.clearTimeout(resizeTimer);
       resizeTimer = window.setTimeout(() => {
         const anchor = getCurrentTopBlockInfo().blockIndex;
         const ratio = totalPages > 1 ? currentPageIndex / (totalPages - 1) : 0;
         recalculatePagination({ targetBlockIdx: anchor, targetRatio: ratio, animate: false });
+        scheduleZhipiRelayout(40);
       }, 150);
     });
 
@@ -2839,14 +4635,19 @@
       const isEditing = ["INPUT", "TEXTAREA", "SELECT"].includes(tag);
 
       if (e.key === "Escape") {
+        if (atlasEngine && atlasEngine.isModalOpen()) {
+          atlasEngine.closeModal();
+          return;
+        }
         closeDrawer();
         closeBookmarkPopover();
         hideSelectionPop();
+        sketchEngine?.closePopover();
         if (typoBox) typoBox.hidden = true;
         return;
       }
 
-      if (isEditing) return;
+      if (isEditing || (atlasEngine && atlasEngine.isModalOpen())) return;
 
       if (prefs.flow === "paged") {
         if (e.key === "ArrowRight") {
@@ -2892,6 +4693,7 @@
     });
 
     window.addEventListener("pagehide", () => {
+      stopZhipiTimers();
       if (progressDirty) saveReadingProgress(true);
       flushReadingTime(true);
     });
@@ -2914,6 +4716,200 @@
     serverOverallPercent = typeof bootBook.overall_percent === "number" ? bootBook.overall_percent : null;
     tocList = Array.isArray(bootBook.toc) ? bootBook.toc : [];
     bookmarks = Array.isArray(boot.bookmarks) ? boot.bookmarks : [];
+    zhipiKnownTerms = Array.isArray(bootBook.known_terms) ? bootBook.known_terms.slice() : [];
+    zhipiReferenceBooks = Array.isArray(bootBook.reference_books) ? bootBook.reference_books.slice() : [];
+    shelfBooks = Array.isArray(boot.shelf_books) ? boot.shelf_books.slice() : [];
+    zhipiEnabled = loadZhipiEnabled();
+
+    if (window.StudySketchEngine) {
+      sketchEngine = window.StudySketchEngine.createEngine({
+        svgLayer: document.getElementById("zhipiSvgLayer"),
+        hitLayer: document.getElementById("zhipiHitLayer"),
+        popoverHost: document.getElementById("zhipiPopoverHost"),
+        trackEl: document.getElementById("epubPagedTrack"),
+        contentEl: document.getElementById("epubContent"),
+        sheetEl: document.getElementById("readerSheet"),
+        visible: zhipiEnabled,
+        onMarkKnown: handleMarkKnownFromPopover,
+        onAskCompanion: handleAskCompanionFromPopover
+      });
+      sketchEngine.setKnownTerms(zhipiKnownTerms);
+    }
+    updateZhipiToggleUi();
+
+    if (window.StudyAtlasEngine && bookId) {
+      atlasEngine = window.StudyAtlasEngine.createEngine({
+        bookId,
+        fetchChapter,
+        getFlowMode: () => prefs.flow,
+        getBookmarks: () => bookmarks,
+        onCloseDrawer: () => closeDrawer(),
+        onNavigateChapter: (targetSpine, navOpts) => {
+          closeDrawer();
+          const nOpts = navOpts || {};
+          loadAndRenderChapter(targetSpine, {
+            toLastUnit: Boolean(nOpts.toLastUnit),
+            toLastPage: Boolean(nOpts.toLastPage),
+            fromUnitNav: Boolean(nOpts.fromUnitNav),
+            targetBlockIdx: typeof nOpts.targetBlockIdx === "number" ? nOpts.targetBlockIdx : null,
+            highlightBlock: Boolean(nOpts.highlightBlock)
+          });
+        },
+        onUnitChanged: (changeInfo) => {
+          const info = changeInfo || {};
+          sketchEngine?.closePopover();
+          hideSelectionPop();
+          if (prefs.flow === "paged") {
+            currentPageIndex = 0;
+            window.requestAnimationFrame(() => {
+              recalculatePagination({
+                targetBlockIdx: typeof info.targetBlockIdx === "number" ? info.targetBlockIdx : null,
+                toLastPage: Boolean(info.toLastPage),
+                animate: false
+              });
+              if (info.highlightBlock && typeof info.targetBlockIdx === "number") {
+                applyBlockHighlight(info.targetBlockIdx, currentSpineIndex);
+              }
+              updateBottomRail();
+              progressDirty = true;
+              scheduleProgressSave(300);
+              scheduleZhipiRelayout(60);
+              scheduleLongChapterZhipiCheck(250);
+            });
+          } else {
+            suppressScrollDirtyUntil = Date.now() + 350;
+            window.requestAnimationFrame(() => {
+              const contentEl = document.getElementById("epubContent");
+              if (typeof info.targetBlockIdx === "number" && contentEl) {
+                const target = contentEl.querySelector(
+                  `[data-block-idx="${info.targetBlockIdx}"]:not(.is-atlas-unit-hidden)`
+                );
+                if (target) {
+                  target.scrollIntoView({ behavior: "smooth", block: "center" });
+                }
+                if (info.highlightBlock) {
+                  applyBlockHighlight(info.targetBlockIdx, currentSpineIndex);
+                }
+              } else if (info.scrollTop) {
+                window.scrollTo({ top: 0, behavior: "smooth" });
+              }
+              updateBottomRail();
+              progressDirty = true;
+              scheduleProgressSave(300);
+              scheduleZhipiRelayout(60);
+              scheduleLongChapterZhipiCheck(250);
+            });
+          }
+        },
+        onJumpToDomTarget: (targetEl) => {
+          if (!targetEl) return;
+          if (prefs.flow === "paged") {
+            recalculatePagination({ targetElement: targetEl, animate: true });
+            scheduleZhipiRelayout(80);
+          } else {
+            targetEl.scrollIntoView({ behavior: "smooth", block: "center" });
+          }
+        },
+        onSaveUnitReflection: async (ctx) => {
+          if (!ctx || !bookId) return false;
+          const noteVal = String(ctx.note || "").trim();
+          const oldId = ctx.existing_bookmark_id;
+          if (!noteVal && oldId) {
+            await deleteBookmark(oldId);
+            showToast("已清空本单元阅读心得");
+            return true;
+          }
+          if (!noteVal) return false;
+
+          const resp = await fetch(`/api/study/books/${encodeURIComponent(bookId)}/bookmarks`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "X-CSRF-Token": getCsrfToken()
+            },
+            body: JSON.stringify({
+              spine_index: ctx.spine_index,
+              block_index: ctx.block_index,
+              chapter_title: ctx.chapter_title,
+              quote: ctx.quote,
+              note: noteVal
+            })
+          });
+          const payload = await resp.json().catch(() => ({}));
+          if (!resp.ok || payload.status !== "success") {
+            showToast(payload.message || "保存心得失败，请稍后重试");
+            return false;
+          }
+          if (Array.isArray(payload.bookmarks)) {
+            bookmarks = payload.bookmarks;
+          } else if (payload.bookmark) {
+            bookmarks = [payload.bookmark, ...bookmarks];
+          }
+          if (oldId) {
+            try {
+              const delResp = await fetch(
+                `/api/study/books/${encodeURIComponent(bookId)}/bookmarks/${encodeURIComponent(String(oldId))}`,
+                {
+                  method: "DELETE",
+                  headers: { "X-CSRF-Token": getCsrfToken() }
+                }
+              );
+              const delPayload = await delResp.json().catch(() => ({}));
+              if (delResp.ok && Array.isArray(delPayload.bookmarks)) {
+                bookmarks = delPayload.bookmarks;
+              }
+            } catch (_e) {
+              // ignore cleanup error
+            }
+          }
+          updateBookmarkIndicators();
+          atlasEngine?.refreshSavedNotesUi();
+          if (document.getElementById("readerDrawer")?.classList.contains("is-open") && activeDrawerTab === "bookmarks") {
+            renderDrawerBody();
+          }
+          showToast("已将本单元阅读心得存入书签");
+          return true;
+        },
+        onOpenCompanionAside: (open, draftOpts) => {
+          setCompanionOpen(Boolean(open));
+          const dOpts = draftOpts || {};
+          const input = document.getElementById("companionInput");
+          if (input && open) {
+            if (dOpts.prefillIfEmpty && !input.value.trim()) {
+              input.value = dOpts.prefillIfEmpty;
+              autoResizeCompanionInput();
+            }
+            if (dOpts.focusInput) {
+              window.setTimeout(() => {
+                input.focus();
+                const len = input.value.length;
+                if (typeof input.setSelectionRange === "function") {
+                  input.setSelectionRange(len, len);
+                }
+              }, 80);
+            }
+          }
+        },
+        onStartSocraticTurn: (starterText) => {
+          setCompanionOpen(true);
+          if (companionBusy) {
+            showToast("伴读正在推演上一条消息，请稍候片刻");
+            return;
+          }
+          sendCompanionMessage(starterText);
+        },
+        onRelayout: () => {
+          scheduleZhipiRelayout(60);
+        },
+        onShowToast: (msg) => showToast(msg),
+        onDrawerRefresh: () => {
+          if (document.getElementById("readerDrawer")?.classList.contains("is-open") && activeDrawerTab === "atlas") {
+            renderDrawerBody();
+          }
+        }
+      });
+      atlasEngine.loadOverview();
+    }
 
     companionWidth = loadCompanionWidth();
     const initAsideEl = document.getElementById("companionAside");
@@ -2927,6 +4923,7 @@
     applyPaper(prefs.paper, true);
     applyTypographyVars(false);
     updateBookmarkIndicators();
+    updateRefEarBadge();
     updateBottomRail(serverOverallPercent);
     updateHeaderCrumb("");
     bindEvents();

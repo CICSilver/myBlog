@@ -47,6 +47,39 @@ from app.auth import (
 )
 from app.poetry import get_poetry_manager
 from app.health_archive import build_recomp_dashboard, load_health_checkups
+from app import study_atlas
+from app.study_annotations import (
+    DEFAULT_ANNOTATION_PREFETCHER,
+    DEFAULT_CHUNKS_PER_RUN,
+    DEFAULT_PREFETCH_PAGES_AHEAD,
+    MAX_ANNOTATION_MARKS,
+    MAX_LONG_CHAPTER_MARKS,
+    MIN_PREFETCH_CHAPTER_CHARS,
+    build_logical_pages_from_html,
+    build_reference_fingerprint,
+    chapter_annotation_lock,
+    chunk_chapter_blocks,
+    clear_chapter_annotation_state,
+    compute_covered_ranges,
+    extract_chapter_blocks,
+    filter_marks_for_chunk,
+    get_chunk_context_blocks,
+    is_cache_complete,
+    is_chapter_annotation_in_progress,
+    is_chunk_covered_by_cache,
+    load_chapter_annotation_state,
+    load_chapter_annotations_cache,
+    locate_chunk_index,
+    map_covered_ranges_to_chunks,
+    parse_annotator_json,
+    plan_next_logical_pages,
+    remove_marks_in_chunk,
+    retrieve_reference_excerpts,
+    sanitize_annotation_marks,
+    save_chapter_annotation_state,
+    save_chapter_annotations_cache,
+    select_chunks_for_run,
+)
 from app.study_epub import EpubError, read_epub_asset, render_epub_chapter
 from app.study_store import (
     BookNotFoundError,
@@ -82,6 +115,8 @@ import math
 import os
 import re
 import secrets
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -917,11 +952,22 @@ def study_reader(book_id):
         bookmarks = study_store.list_bookmarks(book_id)
     except BookNotFoundError:
         abort(404)
+    dashboard_books = study_store.get_dashboard(tz_name=_study_timezone()).get("books", [])
+    shelf_books = [
+        {
+            "id": str(item["id"]),
+            "title": item.get("title") or "未命名书卷",
+            "author": item.get("author") or "",
+        }
+        for item in dashboard_books
+        if item.get("id") and str(item.get("id")) != str(book_id)
+    ]
     response = make_response(
         render_template(
             'study_reader.html',
             book=book,
             bookmarks=bookmarks,
+            boot_shelf_books=shelf_books,
             **get_site_context(),
         )
     )
@@ -1086,6 +1132,7 @@ def api_study_chapter(book_id, spine_index):
     except EpubError as exc:
         return _study_error(str(exc), 404)
 
+    chapter["logical_pages"] = build_logical_pages_from_html(chapter.get("html") or "")
     response = jsonify({"status": "success", "chapter": chapter})
     response.headers["Cache-Control"] = "private, no-store"
     return response, 200
@@ -1333,6 +1380,7 @@ def api_study_companion_chat(book_id):
     try:
         clean_quotes = _sanitize_companion_quotes(payload.get("quotes"))
         clean_chapter = _sanitize_current_chapter(payload.get("current_chapter"), book)
+        clean_atlas_ctx = study_atlas.sanitize_atlas_unit_context(payload.get("atlas_unit_context"))
     except ValueError as exc:
         return _study_error(str(exc), 400)
 
@@ -1344,6 +1392,25 @@ def api_study_companion_chat(book_id):
     except BookNotFoundError:
         return _study_error("指定的电子书不存在。", 404)
 
+    reference_books_ctx = []
+    for ref_book in book.get("reference_books") or []:
+        ref_id = ref_book.get("id")
+        if not ref_id:
+            continue
+        try:
+            ref_bundle = _ensure_companion_text_bundle(ref_id)
+        except BookNotFoundError:
+            ref_bundle = None
+        if not ref_bundle:
+            continue
+        reference_books_ctx.append({
+            "id": ref_id,
+            "title": ref_book.get("title") or "",
+            "author": ref_book.get("author") or "",
+            "text_dir": ref_bundle.get("text_dir", ""),
+            "index_path": ref_bundle.get("index_path", ""),
+        })
+
     forward_payload = {
         "book": {
             "id": book_id,
@@ -1354,6 +1421,7 @@ def api_study_companion_chat(book_id):
             "text_dir": (bundle or {}).get("text_dir", ""),
             "index_path": (bundle or {}).get("index_path", ""),
             "toc_preview": (bundle or {}).get("toc_preview", ""),
+            "reference_books": reference_books_ctx,
         },
         "message": cleaned_message,
         "quotes": clean_quotes,
@@ -1361,6 +1429,8 @@ def api_study_companion_chat(book_id):
     }
     if clean_chapter is not None:
         forward_payload["current_chapter"] = clean_chapter
+    if clean_atlas_ctx is not None:
+        forward_payload["atlas_unit_context"] = clean_atlas_ctx
 
     upstream = _get_study_companion_upstream()
     req = urllib.request.Request(
@@ -1408,6 +1478,1103 @@ def api_study_companion_reset(book_id):
             return jsonify(data), 200
     except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError, ValueError, TypeError):
         return _study_error("书房伴读服务暂未就绪，请稍后再试", 502)
+
+
+def _is_study_prefetch_enabled():
+    explicit = current_app.config.get("STUDY_ANNOTATE_PREFETCH_ENABLED")
+    if explicit is False:
+        return False
+    if explicit is None and current_app.config.get("TESTING"):
+        return False
+    return True
+
+
+def _compute_chapter_page_meta(
+    books_dir,
+    book_id,
+    book,
+    spine_index,
+    cache,
+    anchor_block_index=0,
+    *,
+    state=None,
+    in_progress=False,
+    compute_ahead=True,
+):
+    """计算当前视口 anchor_block_index 所属逻辑页元数据及后继 2 页就绪情况，返回 (page_meta, chunks, epub_path, plan)。"""
+    chapter_count = max(1, int(book.get("chapter_count") or 1))
+    toc = book.get("toc")
+    epub_filename = str(book.get("epub_filename") or "")
+    epub_path = os.path.join(books_dir, epub_filename) if epub_filename else ""
+
+    chunks = []
+    if epub_path and os.path.isfile(epub_path):
+        try:
+            extracted = extract_chapter_blocks(epub_path, spine_index, toc=toc)
+            chunks = chunk_chapter_blocks(extracted.get("blocks") or [])
+        except (EpubError, OSError, ValueError):
+            chunks = []
+
+    active_chunk_index = None
+    if in_progress and isinstance(state, dict) and state.get("active_chunk_index") is not None:
+        try:
+            active_chunk_index = int(state.get("active_chunk_index"))
+        except (TypeError, ValueError):
+            active_chunk_index = None
+
+    if not chunks:
+        complete_flag = is_cache_complete(cache)
+        if in_progress and isinstance(state, dict) and state.get("force") and int(state.get("done_chunks") or 0) == 0:
+            complete_flag = False
+        plan = {"pending": [], "ready_count": 0, "window_size": 0}
+        if compute_ahead and epub_path and os.path.isfile(epub_path):
+            plan = plan_next_logical_pages(
+                books_dir,
+                book_id,
+                epub_path,
+                toc,
+                spine_index,
+                0,
+                chapter_count,
+                ahead=DEFAULT_PREFETCH_PAGES_AHEAD,
+                current_chunks=[],
+            )
+        return (
+            {
+                "page_index": 0,
+                "total_pages": 0,
+                "done_pages": 0,
+                "current_page_covered": bool(complete_flag),
+                "current_page_range": None,
+                "ahead_ready_count": int(plan.get("ready_count") or 0),
+                "active_chunk_index": active_chunk_index,
+                "page_ranges": [],
+                "completed_pages": [],
+            },
+            chunks,
+            epub_path,
+            plan,
+        )
+
+    total_pages = len(chunks)
+    page_ranges = [
+        [int(ch[0].get("block_index") or 0), int(ch[-1].get("block_index") or 0)]
+        for ch in chunks
+        if ch
+    ]
+    page_index = locate_chunk_index(chunks, anchor_block_index)
+    cur_chunk = chunks[page_index]
+    b_min = int(cur_chunk[0].get("block_index") or 0)
+    b_max = int(cur_chunk[-1].get("block_index") or b_min)
+    current_page_range = [b_min, b_max]
+    current_page_covered = is_chunk_covered_by_cache(cache, cur_chunk, page_index, total_pages)
+
+    if cache is None:
+        completed_pages = []
+    elif is_cache_complete(cache):
+        completed_pages = list(range(total_pages))
+    elif int(cache.get("total_chunks") or 0) == total_pages and isinstance(cache.get("completed_chunks"), list):
+        completed_pages = sorted({
+            int(i) for i in cache["completed_chunks"]
+            if isinstance(i, int) and not isinstance(i, bool) and 0 <= i < total_pages
+        })
+    else:
+        completed_pages = sorted(set(map_covered_ranges_to_chunks(chunks, cache.get("covered_ranges"))))
+
+    if in_progress and isinstance(state, dict) and state.get("force"):
+        f_scope = str(state.get("force_scope") or "chapter")
+        if f_scope == "chapter" and int(state.get("done_chunks") or 0) == 0:
+            current_page_covered = False
+            completed_pages = []
+        elif f_scope == "page":
+            if active_chunk_index == page_index:
+                current_page_covered = False
+            if active_chunk_index is not None and active_chunk_index in completed_pages:
+                completed_pages = [i for i in completed_pages if i != active_chunk_index]
+
+    done_pages = len(completed_pages)
+
+    plan = {"pending": [], "ready_count": 0, "window_size": 0}
+    if compute_ahead:
+        plan = plan_next_logical_pages(
+            books_dir,
+            book_id,
+            epub_path,
+            toc,
+            spine_index,
+            page_index,
+            chapter_count,
+            ahead=DEFAULT_PREFETCH_PAGES_AHEAD,
+            current_chunks=chunks,
+        )
+
+    return (
+        {
+            "page_index": page_index,
+            "total_pages": total_pages,
+            "done_pages": done_pages,
+            "current_page_covered": bool(current_page_covered),
+            "current_page_range": current_page_range,
+            "ahead_ready_count": int(plan.get("ready_count") or 0),
+            "active_chunk_index": active_chunk_index,
+            "page_ranges": page_ranges,
+            "completed_pages": completed_pages,
+        },
+        chunks,
+        epub_path,
+        plan,
+    )
+
+
+def _annotation_response_payload(
+    book,
+    book_id,
+    spine_index,
+    cache,
+    *,
+    generated=False,
+    in_progress=False,
+    state=None,
+    page_meta=None,
+):
+    ref_fp = build_reference_fingerprint(book.get("reference_book_ids"))
+    if cache is not None:
+        marks = cache.get("marks") if isinstance(cache.get("marks"), list) else []
+        model_name = str(cache.get("model") or "")
+        created_at = str(cache.get("created_at") or "")
+        complete = is_cache_complete(cache)
+        done_chunks = len(cache.get("completed_chunks") or []) if "completed_chunks" in cache else (1 if complete else 0)
+        total_chunks = int(cache.get("total_chunks") or (1 if complete else 0))
+        covered_ranges = cache.get("covered_ranges") if isinstance(cache.get("covered_ranges"), list) else []
+        cached = bool(complete and not generated)
+        stale_refs = bool((cached or bool(marks)) and cache.get("reference_fingerprint", "") != ref_fp)
+    else:
+        marks = []
+        model_name = ""
+        created_at = ""
+        complete = False
+        done_chunks = 0
+        total_chunks = 0
+        covered_ranges = []
+        cached = False
+        stale_refs = False
+
+    last_error = ""
+    if isinstance(state, dict):
+        if in_progress:
+            state_total = int(state.get("total_chunks") or 0)
+            state_done = int(state.get("done_chunks") or 0)
+            if state.get("force") and state.get("force_scope", "chapter") == "chapter" and state_done == 0:
+                complete = False
+                done_chunks = 0
+                total_chunks = state_total
+                cached = False
+            else:
+                if state_total > 0:
+                    total_chunks = state_total
+                if state_done >= 0 and state.get("status") == "running":
+                    done_chunks = state_done
+                if total_chunks > 0 and done_chunks < total_chunks:
+                    complete = False
+        elif state.get("status") == "error":
+            updated_at = float(state.get("updated_at") or 0.0)
+            if updated_at <= 0 or (time.time() - updated_at) <= 180.0:
+                last_error = str(state.get("error") or "").strip()
+
+    payload = {
+        "status": "success",
+        "book_id": book_id,
+        "spine_index": spine_index,
+        "cached": cached,
+        "complete": complete,
+        "in_progress": bool(in_progress),
+        "done_chunks": done_chunks,
+        "total_chunks": total_chunks,
+        "covered_ranges": covered_ranges,
+        "marks": marks,
+        "model": model_name,
+        "created_at": created_at,
+        "known_terms": book.get("known_terms") or [],
+        "reference_books": book.get("reference_books") or [],
+        "stale_refs": stale_refs,
+        "last_error": last_error,
+    }
+    if isinstance(page_meta, dict):
+        for key in (
+            "page_index",
+            "total_pages",
+            "done_pages",
+            "current_page_covered",
+            "current_page_range",
+            "ahead_ready_count",
+            "active_chunk_index",
+            "page_ranges",
+            "completed_pages",
+        ):
+            if key in page_meta:
+                payload[key] = page_meta[key]
+    if generated:
+        payload["generated"] = True
+    return payload
+
+
+def _generate_and_cache_chapter_annotations_locked(
+    books_dir,
+    book_id,
+    spine_index,
+    upstream,
+    tz_name,
+    *,
+    force=False,
+    skip_if_too_short=False,
+    anchor_block_index=None,
+    max_chunks_per_run=None,
+    priority="foreground",
+    force_scope="chapter",
+):
+    """在已持有 chapter_annotation_lock 的前提下执行单章逻辑页点校并原子落盘。"""
+    latest_book = study_store.get_book(book_id, include_toc=True)
+    if latest_book is None:
+        raise BookNotFoundError("指定的电子书不存在。")
+
+    chapter_count = max(1, int(latest_book.get("chapter_count") or 1))
+    if spine_index < 0 or spine_index >= chapter_count:
+        raise EpubError("章节索引超出范围。")
+
+    epub_path = os.path.join(books_dir, latest_book["epub_filename"])
+    if not os.path.isfile(epub_path):
+        raise FileNotFoundError("电子书文件已丢失。")
+
+    clean_scope = str(force_scope or "chapter").strip().lower()
+    if clean_scope not in ("page", "chapter"):
+        clean_scope = "chapter"
+
+    existing_cache = (
+        load_chapter_annotations_cache(books_dir, book_id, spine_index)
+        if (not force or clean_scope == "page")
+        else None
+    )
+    if not force and existing_cache is not None and is_cache_complete(existing_cache):
+        clear_chapter_annotation_state(books_dir, book_id, spine_index)
+        return latest_book, existing_cache, False
+
+    extracted = extract_chapter_blocks(
+        epub_path,
+        spine_index,
+        toc=latest_book.get("toc"),
+    )
+
+    ref_fp = build_reference_fingerprint(latest_book.get("reference_book_ids"))
+    known_terms = list(latest_book.get("known_terms") or [])
+    created_at = datetime.now(ZoneInfo(tz_name)).isoformat(timespec="seconds")
+
+    blocks = extracted.get("blocks") or []
+    total_chars = int(extracted.get("total_chars") or 0)
+    if not blocks or (skip_if_too_short and total_chars < MIN_PREFETCH_CHAPTER_CHARS):
+        cache_payload = {
+            "version": 3,
+            "book_id": book_id,
+            "spine_index": spine_index,
+            "model": "",
+            "reference_fingerprint": ref_fp,
+            "known_terms_snapshot": known_terms,
+            "created_at": created_at,
+            "total_chunks": 0,
+            "completed_chunks": [],
+            "covered_ranges": [],
+            "complete": True,
+            "marks": [],
+        }
+        save_chapter_annotations_cache(books_dir, book_id, spine_index, cache_payload)
+        clear_chapter_annotation_state(books_dir, book_id, spine_index)
+        return latest_book, cache_payload, True
+
+    chunks = chunk_chapter_blocks(blocks)
+    total_chunks = len(chunks)
+    chapter_max_marks = min(MAX_LONG_CHAPTER_MARKS, max(MAX_ANNOTATION_MARKS, total_chunks * 8))
+
+    # 断点续跑 / 旧分块平滑迁移 / 单逻辑页重校
+    completed_chunks = set()
+    accumulated_marks = []
+    model_name = ""
+    if existing_cache is not None:
+        if (
+            int(existing_cache.get("total_chunks") or 0) == total_chunks
+            and isinstance(existing_cache.get("completed_chunks"), list)
+        ):
+            completed_chunks = {
+                int(i) for i in existing_cache["completed_chunks"]
+                if isinstance(i, int) and not isinstance(i, bool) and 0 <= i < total_chunks
+            }
+        elif existing_cache.get("covered_ranges"):
+            completed_chunks = set(map_covered_ranges_to_chunks(chunks, existing_cache.get("covered_ranges")))
+        elif is_cache_complete(existing_cache):
+            completed_chunks = set(range(total_chunks))
+
+        if isinstance(existing_cache.get("marks"), list):
+            accumulated_marks = list(existing_cache["marks"])
+        model_name = str(existing_cache.get("model") or "").strip()
+
+    if force and clean_scope == "page":
+        target_idx = locate_chunk_index(chunks, anchor_block_index)
+        completed_chunks.discard(target_idx)
+        accumulated_marks = remove_marks_in_chunk(accumulated_marks, chunks[target_idx])
+        target_chunk_indices = [target_idx]
+    else:
+        target_chunk_indices = select_chunks_for_run(
+            chunks,
+            completed_indices=completed_chunks,
+            anchor_block_index=anchor_block_index,
+            max_chunks=max_chunks_per_run,
+        )
+
+    if not target_chunk_indices:
+        final_payload = dict(existing_cache) if isinstance(existing_cache, dict) else {
+            "version": 3,
+            "book_id": book_id,
+            "spine_index": spine_index,
+            "model": model_name,
+            "reference_fingerprint": ref_fp,
+            "known_terms_snapshot": known_terms,
+            "created_at": created_at,
+            "total_chunks": total_chunks,
+            "completed_chunks": sorted(completed_chunks),
+            "covered_ranges": compute_covered_ranges(chunks, completed_chunks),
+            "complete": True,
+            "marks": accumulated_marks,
+        }
+        if not final_payload.get("complete"):
+            final_payload["complete"] = True
+            save_chapter_annotations_cache(books_dir, book_id, spine_index, final_payload)
+        clear_chapter_annotation_state(books_dir, book_id, spine_index)
+        return latest_book, final_payload, False
+
+    save_chapter_annotation_state(
+        books_dir,
+        book_id,
+        spine_index,
+        {
+            "status": "running",
+            "force": bool(force),
+            "force_scope": clean_scope,
+            "active_chunk_index": target_chunk_indices[0],
+            "done_chunks": len(completed_chunks),
+            "total_chunks": total_chunks,
+            "updated_at": time.time(),
+            "error": "",
+        },
+    )
+
+    ref_books_with_dir = []
+    for ref_book in latest_book.get("reference_books") or []:
+        ref_id = ref_book.get("id")
+        if not ref_id:
+            continue
+        try:
+            ref_bundle = study_store.ensure_book_text_bundle(books_dir, ref_id)
+        except (BookNotFoundError, EpubError, OSError):
+            continue
+        ref_books_with_dir.append({
+            "id": ref_id,
+            "title": ref_book.get("title") or "",
+            "author": ref_book.get("author") or "",
+            "text_dir": ref_bundle.get("text_dir", ""),
+        })
+
+    reference_excerpts = retrieve_reference_excerpts(
+        books_dir,
+        ref_books_with_dir,
+        extracted.get("title") or "",
+        blocks,
+    )
+
+    last_cache_payload = existing_cache
+    completed_any_new = False
+    try:
+        for chunk_idx in target_chunk_indices:
+            save_chapter_annotation_state(
+                books_dir,
+                book_id,
+                spine_index,
+                {
+                    "status": "running",
+                    "force": bool(force),
+                    "force_scope": clean_scope,
+                    "active_chunk_index": chunk_idx,
+                    "done_chunks": len(completed_chunks),
+                    "total_chunks": total_chunks,
+                    "updated_at": time.time(),
+                    "error": "",
+                },
+            )
+            chunk = chunks[chunk_idx]
+            context_blocks = get_chunk_context_blocks(chunks, chunk_idx)
+            annotate_req_body = {
+                "book_title": latest_book.get("title") or "",
+                "author": latest_book.get("author") or "",
+                "chapter_title": extracted.get("title") or "",
+                "blocks": chunk,
+                "context_blocks": context_blocks,
+                "priority": priority,
+                "known_terms": known_terms,
+                "reference_excerpts": reference_excerpts,
+            }
+            req = urllib.request.Request(
+                f"{upstream}/companion/annotate",
+                data=json.dumps(annotate_req_body, ensure_ascii=False).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json; charset=utf-8",
+                    "Accept": "application/json",
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=180) as resp:
+                raw_body = resp.read().decode("utf-8")
+                data = json.loads(raw_body)
+            if not isinstance(data, dict) or data.get("status") == "error":
+                raise ValueError("invalid annotator response")
+
+            if isinstance(data.get("model"), str) and data["model"].strip():
+                model_name = data["model"].strip()
+
+            chunk_raw_marks = []
+            chunk_marks = data.get("marks")
+            if isinstance(chunk_marks, list):
+                chunk_raw_marks.extend(chunk_marks)
+            elif isinstance(chunk_marks, str):
+                chunk_raw_marks.extend(parse_annotator_json(chunk_marks))
+            else:
+                for fallback_key in ("raw_text", "content", "text"):
+                    if isinstance(data.get(fallback_key), str):
+                        chunk_raw_marks.extend(parse_annotator_json(data[fallback_key]))
+                        break
+
+            # 先过滤掉误标到只读 context_blocks 的句子，再合并整章清洗原子落盘
+            filtered_chunk_raw = filter_marks_for_chunk(chunk_raw_marks, chunk)
+            chunk_sanitized = sanitize_annotation_marks(
+                filtered_chunk_raw,
+                chunk,
+                known_terms=known_terms,
+                reference_excerpts=reference_excerpts,
+                max_marks=chapter_max_marks,
+            )
+            merged_marks = sanitize_annotation_marks(
+                accumulated_marks + chunk_sanitized,
+                blocks,
+                known_terms=known_terms,
+                reference_excerpts=reference_excerpts,
+                max_marks=chapter_max_marks,
+            )
+            accumulated_marks = merged_marks
+            completed_chunks.add(chunk_idx)
+            completed_any_new = True
+            is_complete_now = len(completed_chunks) >= total_chunks
+
+            last_cache_payload = {
+                "version": 3,
+                "book_id": book_id,
+                "spine_index": spine_index,
+                "model": model_name,
+                "reference_fingerprint": ref_fp,
+                "known_terms_snapshot": known_terms,
+                "created_at": datetime.now(ZoneInfo(tz_name)).isoformat(timespec="seconds"),
+                "total_chunks": total_chunks,
+                "completed_chunks": sorted(completed_chunks),
+                "covered_ranges": compute_covered_ranges(chunks, completed_chunks),
+                "complete": is_complete_now,
+                "marks": accumulated_marks,
+            }
+            save_chapter_annotations_cache(books_dir, book_id, spine_index, last_cache_payload)
+            save_chapter_annotation_state(
+                books_dir,
+                book_id,
+                spine_index,
+                {
+                    "status": "running",
+                    "force": bool(force),
+                    "force_scope": clean_scope,
+                    "active_chunk_index": chunk_idx,
+                    "done_chunks": len(completed_chunks),
+                    "total_chunks": total_chunks,
+                    "updated_at": time.time(),
+                    "error": "",
+                },
+            )
+    except Exception:
+        save_chapter_annotation_state(
+            books_dir,
+            book_id,
+            spine_index,
+            {
+                "status": "error",
+                "force": bool(force),
+                "force_scope": clean_scope,
+                "done_chunks": len(completed_chunks),
+                "total_chunks": total_chunks,
+                "updated_at": time.time(),
+                "error": "书页朱批服务暂未就绪，请稍后再试",
+            },
+        )
+        if completed_any_new and last_cache_payload is not None and max_chunks_per_run is not None:
+            return latest_book, last_cache_payload, True
+        raise
+
+    clear_chapter_annotation_state(books_dir, book_id, spine_index)
+    return latest_book, last_cache_payload, True
+
+
+def _generate_and_cache_chapter_annotations(
+    books_dir,
+    book_id,
+    spine_index,
+    upstream,
+    tz_name,
+    *,
+    force=False,
+    skip_if_too_short=False,
+    anchor_block_index=None,
+    max_chunks_per_run=None,
+    priority="foreground",
+    force_scope="chapter",
+):
+    """
+    为单个章节生成并逐逻辑页原子落盘朱批缓存（跨进程文件锁保护 + 断点续跑 + 视口优先）；
+    返回 (latest_book, cache_payload, generated)。
+    """
+    with chapter_annotation_lock(books_dir, book_id, spine_index, blocking=True):
+        return _generate_and_cache_chapter_annotations_locked(
+            books_dir,
+            book_id,
+            spine_index,
+            upstream,
+            tz_name,
+            force=force,
+            skip_if_too_short=skip_if_too_short,
+            anchor_block_index=anchor_block_index,
+            max_chunks_per_run=max_chunks_per_run,
+            priority=priority,
+            force_scope=force_scope,
+        )
+
+
+def _schedule_page_prefetch_with_plan(books_dir, book_id, plan, upstream, tz_name):
+    """无 app context 依赖的逻辑页滑窗预取提交辅助（供请求线程与后台线程共用）。"""
+    pending = (plan or {}).get("pending") or []
+    if not pending:
+        return []
+
+    def _run_page_prefetch(target_book_id, target_spine, target_anchor):
+        _generate_and_cache_chapter_annotations(
+            books_dir,
+            target_book_id,
+            target_spine,
+            upstream,
+            tz_name,
+            force=False,
+            skip_if_too_short=True,
+            anchor_block_index=target_anchor,
+            max_chunks_per_run=1,
+            priority="prefetch",
+            force_scope="chapter",
+        )
+
+    return DEFAULT_ANNOTATION_PREFETCHER.schedule_pages(
+        books_dir,
+        book_id,
+        pending,
+        _run_page_prefetch,
+    )
+
+
+def _maybe_schedule_page_prefetch(
+    books_dir,
+    book_id,
+    epub_path,
+    toc,
+    current_spine,
+    current_chunk_idx,
+    chapter_count,
+    upstream,
+    tz_name,
+    *,
+    current_chunks=None,
+    precomputed_plan=None,
+):
+    """按开关调度紧随当前逻辑页的后 2 个物理后继逻辑页后台静默预点校。"""
+    if not _is_study_prefetch_enabled():
+        return []
+    plan = precomputed_plan
+    if plan is None:
+        plan = plan_next_logical_pages(
+            books_dir,
+            book_id,
+            epub_path,
+            toc,
+            current_spine,
+            current_chunk_idx,
+            chapter_count,
+            ahead=DEFAULT_PREFETCH_PAGES_AHEAD,
+            current_chunks=current_chunks,
+        )
+    return _schedule_page_prefetch_with_plan(books_dir, book_id, plan, upstream, tz_name)
+
+
+def _maybe_schedule_annotation_prefetch(books_dir, book_id, current_spine, chapter_count, upstream, tz_name):
+    """保留旧版章节级预取调度入口，兼容历史调用与单测。"""
+    if not _is_study_prefetch_enabled():
+        return []
+    if chapter_count <= current_spine + 1:
+        return []
+
+    def _run_prefetch(target_book_id, target_spine):
+        _generate_and_cache_chapter_annotations(
+            books_dir,
+            target_book_id,
+            target_spine,
+            upstream,
+            tz_name,
+            force=False,
+            skip_if_too_short=True,
+            anchor_block_index=0,
+            max_chunks_per_run=DEFAULT_CHUNKS_PER_RUN,
+            priority="prefetch",
+        )
+
+    return DEFAULT_ANNOTATION_PREFETCHER.schedule(
+        books_dir,
+        book_id,
+        current_spine,
+        chapter_count,
+        _run_prefetch,
+        ahead=2,
+    )
+
+
+@main.route('/api/study/books/<string:book_id>/annotations/<int:spine_index>', methods=['GET'])
+@login_required
+def api_study_get_annotations(book_id, spine_index):
+    book = study_store.get_book(book_id, include_toc=True)
+    if book is None:
+        return _study_error("指定的电子书不存在。", 404)
+
+    chapter_count = max(1, int(book.get("chapter_count") or 1))
+    if spine_index < 0 or spine_index >= chapter_count:
+        return _study_error("章节索引超出范围。", 404)
+
+    raw_anchor = request.args.get("anchor_block_index")
+    try:
+        anchor_block_index = int(raw_anchor) if raw_anchor is not None and str(raw_anchor).strip() != "" else 0
+    except (TypeError, ValueError):
+        anchor_block_index = 0
+
+    books_dir = _study_books_dir()
+    cache = load_chapter_annotations_cache(books_dir, book_id, spine_index)
+    in_progress = is_chapter_annotation_in_progress(books_dir, book_id, spine_index)
+    state = load_chapter_annotation_state(books_dir, book_id, spine_index)
+
+    page_meta, chunks, epub_path, plan = _compute_chapter_page_meta(
+        books_dir,
+        book_id,
+        book,
+        spine_index,
+        cache,
+        anchor_block_index,
+        state=state,
+        in_progress=in_progress,
+        compute_ahead=True,
+    )
+
+    # 仅在前端显式传 ?prefetch=1 且当前逻辑页已点校、未在运行中时滑动预取后 2 个逻辑页
+    want_prefetch = str(request.args.get("prefetch") or "").strip().lower() in ("1", "true", "yes")
+    if want_prefetch and page_meta.get("current_page_covered") and not in_progress:
+        _maybe_schedule_page_prefetch(
+            books_dir,
+            book_id,
+            epub_path,
+            book.get("toc"),
+            spine_index,
+            page_meta.get("page_index", 0),
+            chapter_count,
+            _get_study_companion_upstream(),
+            _study_timezone(),
+            current_chunks=chunks,
+            precomputed_plan=plan,
+        )
+
+    response = jsonify(
+        _annotation_response_payload(
+            book,
+            book_id,
+            spine_index,
+            cache,
+            in_progress=in_progress,
+            state=state,
+            page_meta=page_meta,
+        )
+    )
+    response.headers["Cache-Control"] = "private, no-store"
+    return response, 200
+
+
+@main.route('/api/study/books/<string:book_id>/annotations/<int:spine_index>', methods=['POST'])
+@login_required
+def api_study_generate_annotations(book_id, spine_index):
+    validate_csrf_token()
+    book = study_store.get_book(book_id, include_toc=True)
+    if book is None:
+        return _study_error("指定的电子书不存在。", 404)
+
+    chapter_count = max(1, int(book.get("chapter_count") or 1))
+    if spine_index < 0 or spine_index >= chapter_count:
+        return _study_error("章节索引超出范围。", 404)
+
+    books_dir = _study_books_dir()
+    epub_path = os.path.join(books_dir, book["epub_filename"])
+    if not os.path.isfile(epub_path):
+        return _study_error("电子书文件已丢失。", 404)
+
+    raw_data = request.get_data(cache=True)
+    if not raw_data or not raw_data.strip():
+        req_payload = {}
+    else:
+        req_payload = request.get_json(silent=True)
+        if not isinstance(req_payload, dict):
+            return _study_error("请求数据必须是 JSON 对象。", 400)
+    force = bool(req_payload.get("force", False))
+    allow_prefetch = req_payload.get("prefetch", True) is not False
+    is_async = bool(req_payload.get("async", False))
+    anchor_block_index = req_payload.get("anchor_block_index")
+    if isinstance(anchor_block_index, bool) or not isinstance(anchor_block_index, int):
+        anchor_block_index = None
+    raw_max_chunks = req_payload.get("max_chunks")
+    max_chunks = (
+        max(1, min(6, raw_max_chunks))
+        if isinstance(raw_max_chunks, int) and not isinstance(raw_max_chunks, bool)
+        else (DEFAULT_CHUNKS_PER_RUN if is_async else None)
+    )
+    raw_scope = str(req_payload.get("scope") or "").strip().lower()
+    if raw_scope in ("page", "chapter"):
+        scope = raw_scope
+    else:
+        scope = "page" if (is_async and force) else "chapter"
+
+    upstream = _get_study_companion_upstream()
+    tz_name = _study_timezone()
+    effective_anchor = anchor_block_index if anchor_block_index is not None else 0
+
+    # 异步模式（前端默认）：秒返 202，按逻辑页点校并滑动预取后 2 页
+    if is_async:
+        existing_cache = (
+            load_chapter_annotations_cache(books_dir, book_id, spine_index)
+            if (not force or scope == "page")
+            else None
+        )
+        page_meta, chunks, _, plan = _compute_chapter_page_meta(
+            books_dir,
+            book_id,
+            book,
+            spine_index,
+            existing_cache,
+            effective_anchor,
+            compute_ahead=True,
+        )
+        if not force and page_meta.get("current_page_covered"):
+            if allow_prefetch:
+                _maybe_schedule_page_prefetch(
+                    books_dir,
+                    book_id,
+                    epub_path,
+                    book.get("toc"),
+                    spine_index,
+                    page_meta.get("page_index", 0),
+                    chapter_count,
+                    upstream,
+                    tz_name,
+                    current_chunks=chunks,
+                    precomputed_plan=plan,
+                )
+            resp = jsonify(
+                _annotation_response_payload(
+                    book,
+                    book_id,
+                    spine_index,
+                    existing_cache,
+                    in_progress=False,
+                    page_meta=page_meta,
+                )
+            )
+            resp.headers["Cache-Control"] = "private, no-store"
+            return resp, 200
+
+        # 跨进程非阻塞探测：如果已有任务在跑，直接返回 202 衔接，绝不重复启任务
+        if is_chapter_annotation_in_progress(books_dir, book_id, spine_index):
+            state = load_chapter_annotation_state(books_dir, book_id, spine_index)
+            in_prog_meta, _, _, _ = _compute_chapter_page_meta(
+                books_dir,
+                book_id,
+                book,
+                spine_index,
+                existing_cache,
+                effective_anchor,
+                state=state,
+                in_progress=True,
+                compute_ahead=True,
+            )
+            payload = _annotation_response_payload(
+                book,
+                book_id,
+                spine_index,
+                existing_cache,
+                in_progress=True,
+                state=state,
+                page_meta=in_prog_meta,
+            )
+            payload["status"] = "accepted"
+            resp = jsonify(payload)
+            resp.headers["Cache-Control"] = "private, no-store"
+            return resp, 202
+
+        prefetch_enabled = allow_prefetch and _is_study_prefetch_enabled()
+        target_page_idx = page_meta.get("page_index", 0)
+        init_total_chunks = int(page_meta.get("total_pages") or (existing_cache or {}).get("total_chunks") or 0)
+        init_done_chunks = int(page_meta.get("done_pages") or len((existing_cache or {}).get("completed_chunks") or []))
+
+        save_chapter_annotation_state(
+            books_dir,
+            book_id,
+            spine_index,
+            {
+                "status": "running",
+                "force": bool(force),
+                "force_scope": scope,
+                "active_chunk_index": target_page_idx,
+                "done_chunks": init_done_chunks,
+                "total_chunks": init_total_chunks,
+                "updated_at": time.time(),
+                "error": "",
+            },
+        )
+        started_evt = threading.Event()
+        book_toc = book.get("toc")
+
+        def _bg_run():
+            post_plan = None
+            try:
+                with chapter_annotation_lock(books_dir, book_id, spine_index, blocking=False) as got:
+                    started_evt.set()
+                    if not got:
+                        return
+                    latest_b, cache_p, _ = _generate_and_cache_chapter_annotations_locked(
+                        books_dir,
+                        book_id,
+                        spine_index,
+                        upstream,
+                        tz_name,
+                        force=force,
+                        skip_if_too_short=False,
+                        anchor_block_index=anchor_block_index,
+                        max_chunks_per_run=max_chunks,
+                        priority="foreground",
+                        force_scope=scope,
+                    )
+                    if prefetch_enabled:
+                        ch_cnt = max(1, int(latest_b.get("chapter_count") or chapter_count))
+                        cur_page_covered = True
+                        if chunks and 0 <= target_page_idx < len(chunks):
+                            cur_page_covered = is_chunk_covered_by_cache(
+                                cache_p, chunks[target_page_idx], target_page_idx, len(chunks)
+                            )
+                        elif cache_p is not None:
+                            cur_page_covered = is_cache_complete(cache_p)
+                        if cur_page_covered:
+                            post_plan = plan_next_logical_pages(
+                                books_dir,
+                                book_id,
+                                epub_path,
+                                latest_b.get("toc") if latest_b else book_toc,
+                                spine_index,
+                                target_page_idx,
+                                ch_cnt,
+                                ahead=DEFAULT_PREFETCH_PAGES_AHEAD,
+                                current_chunks=chunks if chunks else None,
+                            )
+            except Exception:
+                started_evt.set()
+                return
+
+            if post_plan is not None:
+                _schedule_page_prefetch_with_plan(books_dir, book_id, post_plan, upstream, tz_name)
+
+        t = threading.Thread(target=_bg_run, name=f"study-zhipi-{book_id}-{spine_index}", daemon=True)
+        t.start()
+        started_evt.wait(timeout=0.5)
+        state = load_chapter_annotation_state(books_dir, book_id, spine_index)
+        in_prog_meta, _, _, _ = _compute_chapter_page_meta(
+            books_dir,
+            book_id,
+            book,
+            spine_index,
+            existing_cache,
+            effective_anchor,
+            state=state,
+            in_progress=True,
+            compute_ahead=True,
+        )
+        payload = _annotation_response_payload(
+            book,
+            book_id,
+            spine_index,
+            existing_cache,
+            in_progress=True,
+            state=state,
+            page_meta=in_prog_meta,
+        )
+        payload["status"] = "accepted"
+        resp = jsonify(payload)
+        resp.headers["Cache-Control"] = "private, no-store"
+        return resp, 202
+
+    # 同步兼容模式（保留供单测与显式同步调用）
+    try:
+        latest_book, cache_payload, generated = _generate_and_cache_chapter_annotations(
+            books_dir,
+            book_id,
+            spine_index,
+            upstream,
+            tz_name,
+            force=force,
+            skip_if_too_short=False,
+            anchor_block_index=anchor_block_index,
+            max_chunks_per_run=max_chunks,
+            priority="foreground",
+            force_scope=scope,
+        )
+    except BookNotFoundError:
+        return _study_error("指定的电子书不存在。", 404)
+    except FileNotFoundError:
+        return _study_error("电子书文件已丢失。", 404)
+    except EpubError as exc:
+        return _study_error(str(exc), 404)
+    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError, ValueError, TypeError):
+        return _study_error("书页朱批服务暂未就绪，请稍后再试", 502)
+
+    page_meta, chunks, _, plan = _compute_chapter_page_meta(
+        books_dir,
+        book_id,
+        latest_book,
+        spine_index,
+        cache_payload,
+        effective_anchor,
+        compute_ahead=True,
+    )
+    if allow_prefetch and page_meta.get("current_page_covered"):
+        _maybe_schedule_page_prefetch(
+            books_dir,
+            book_id,
+            epub_path,
+            latest_book.get("toc"),
+            spine_index,
+            page_meta.get("page_index", 0),
+            max(1, int(latest_book.get("chapter_count") or chapter_count)),
+            upstream,
+            tz_name,
+            current_chunks=chunks,
+            precomputed_plan=plan,
+        )
+
+    resp = jsonify(
+        _annotation_response_payload(
+            latest_book,
+            book_id,
+            spine_index,
+            cache_payload,
+            generated=generated,
+            page_meta=page_meta,
+        )
+    )
+    resp.headers["Cache-Control"] = "private, no-store"
+    return resp, 200
+
+
+@main.route('/api/study/books/<string:book_id>/known-terms', methods=['POST'])
+@login_required
+def api_study_add_known_term(book_id):
+    validate_csrf_token()
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return _study_error("请求数据必须是 JSON 对象。", 400)
+    try:
+        terms = study_store.add_known_term(
+            book_id,
+            payload.get("term"),
+            tz_name=_study_timezone(),
+        )
+    except BookNotFoundError as exc:
+        return _study_error(str(exc), 404)
+    except ValueError as exc:
+        return _study_error(str(exc), 400)
+    return jsonify({"status": "success", "known_terms": terms}), 200
+
+
+@main.route('/api/study/books/<string:book_id>/known-terms', methods=['DELETE'])
+@login_required
+def api_study_remove_known_term(book_id):
+    validate_csrf_token()
+    raw_data = request.get_data(cache=True)
+    if raw_data and raw_data.strip():
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return _study_error("请求数据必须是 JSON 对象。", 400)
+        term = payload.get("term")
+    else:
+        term = request.args.get("term")
+        if term is None:
+            return _study_error("请求数据必须是 JSON 对象。", 400)
+    try:
+        terms = study_store.remove_known_term(
+            book_id,
+            term,
+            tz_name=_study_timezone(),
+        )
+    except BookNotFoundError as exc:
+        return _study_error(str(exc), 404)
+    except ValueError as exc:
+        return _study_error(str(exc), 400)
+    return jsonify({"status": "success", "known_terms": terms}), 200
+
+
+@main.route('/api/study/books/<string:book_id>/atlas', methods=['GET'])
+@login_required
+def api_study_book_atlas(book_id):
+    book = study_store.get_book(book_id, include_toc=False)
+    if book is None:
+        return _study_error("指定的电子书不存在。", 404)
+    overview = study_atlas.load_book_atlas_overview(_study_books_dir(), book_id)
+    resp = jsonify({
+        "status": "success",
+        "available": overview is not None,
+        "overview": overview,
+    })
+    resp.headers["Cache-Control"] = "private, no-store"
+    return resp, 200
+
+
+@main.route('/api/study/books/<string:book_id>/atlas/<int:spine_index>', methods=['GET'])
+@login_required
+def api_study_chapter_atlas(book_id, spine_index):
+    book = study_store.get_book(book_id, include_toc=False)
+    if book is None:
+        return _study_error("指定的电子书不存在。", 404)
+    if spine_index < 0:
+        return _study_error("章节索引无效。", 400)
+    chapter = study_atlas.load_chapter_atlas(_study_books_dir(), book_id, spine_index)
+    resp = jsonify({
+        "status": "success",
+        "available": chapter is not None,
+        "chapter": chapter,
+    })
+    resp.headers["Cache-Control"] = "private, no-store"
+    return resp, 200
 
 
 @main.route('/edit/cover', methods=['POST'])

@@ -28,6 +28,7 @@
   let editingBookId = null;
   let editSelectedTone = "tone-pine";
   let editSelectedStatus = "reading";
+  let editSelectedRefIds = [];
   let deleteConfirmTimer = null;
   let isUploading = false;
   let isSavingEdit = false;
@@ -476,9 +477,9 @@
       const item = el("div", "book-item");
       const tone = normalizeTone(book.tone, idx);
 
-      const editBtn = el("button", "book-edit-btn", "修润");
+      const editBtn = el("button", "book-edit-btn", "编辑");
       editBtn.type = "button";
-      editBtn.title = `修润《${book.title || ""}》藏书信息`;
+      editBtn.title = `编辑《${book.title || ""}》书籍信息`;
       editBtn.addEventListener("click", (e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -988,6 +989,57 @@
     });
   }
 
+  function renderEditRefList(currentBookId, selectedIds) {
+    const container = document.getElementById("editBookRefList");
+    if (!container) return;
+    container.replaceChildren();
+
+    const candidates = dashboardState.books.filter((b) => String(b.id) !== String(currentBookId));
+    if (!candidates.length) {
+      container.appendChild(el("p", "exlibris-ref-empty", "书架中暂无其他藏书可关联"));
+      return;
+    }
+
+    const selectedSet = new Set((Array.isArray(selectedIds) ? selectedIds : []).map(String));
+    candidates.forEach((cand) => {
+      const candId = String(cand.id);
+      const isChecked = selectedSet.has(candId);
+
+      const label = el("label", `exlibris-ref-item${isChecked ? " is-checked" : ""}`);
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.value = candId;
+      cb.checked = isChecked;
+
+      cb.addEventListener("change", () => {
+        if (cb.checked) {
+          if (editSelectedRefIds.length >= 2) {
+            cb.checked = false;
+            showToast("最多选 2 本参考书");
+            return;
+          }
+          if (!editSelectedRefIds.includes(candId)) {
+            editSelectedRefIds.push(candId);
+          }
+          label.classList.add("is-checked");
+        } else {
+          editSelectedRefIds = editSelectedRefIds.filter((id) => id !== candId);
+          label.classList.remove("is-checked");
+        }
+      });
+
+      const info = el("span", "exlibris-ref-info");
+      info.appendChild(el("span", "exlibris-ref-title", `《${cand.title || "未命名书卷"}》`));
+      if (cand.author) {
+        info.appendChild(el("span", "exlibris-ref-author", cand.author));
+      }
+
+      label.appendChild(cb);
+      label.appendChild(info);
+      container.appendChild(label);
+    });
+  }
+
   function openEditModal(book) {
     const modal = document.getElementById("editBookModal");
     if (!modal || !book) return;
@@ -1003,6 +1055,17 @@
     selectEditTone(book.tone);
     const rawStatus = ["unread", "reading", "finished"].includes(book.status) ? book.status : getBookStatus(book);
     selectEditStatus(rawStatus);
+
+    const validCandidateIds = new Set(
+      dashboardState.books
+        .filter((b) => String(b.id) !== String(book.id))
+        .map((b) => String(b.id))
+    );
+    editSelectedRefIds = Array.isArray(book.reference_book_ids)
+      ? book.reference_book_ids.map(String).filter((id) => validCandidateIds.has(id)).slice(0, 2)
+      : [];
+    renderEditRefList(book.id, editSelectedRefIds);
+
     setEditStatus("");
     resetDeleteConfirm();
     modal.hidden = false;
@@ -1054,12 +1117,13 @@
           author,
           tone: editSelectedTone,
           sync_paper: syncPaper,
-          status: editSelectedStatus
+          status: editSelectedStatus,
+          reference_book_ids: editSelectedRefIds
         })
       });
       const payload = await resp.json().catch(() => ({}));
       if (!resp.ok || payload.status !== "success") {
-        throw new Error(extractApiErrorMessage(resp, payload, "保存修润失败"));
+        throw new Error(extractApiErrorMessage(resp, payload, "保存修改失败"));
       }
 
       if (payload.dashboard) {
@@ -1078,7 +1142,7 @@
       isSavingEdit = false;
       if (saveBtn) {
         saveBtn.disabled = false;
-        saveBtn.textContent = "保存修润";
+        saveBtn.textContent = "保存修改";
       }
     }
   }

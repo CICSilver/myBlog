@@ -37,7 +37,7 @@
       <link rel="stylesheet" href="https://fonts.loli.net/css2?family=Noto+Serif+SC:wght@400;600&display=swap">
     </noscript>
     <link rel="stylesheet" type="text/css" href="{{ url_for('static', filename='css/style.css', v='20261124-v2') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/study.css') }}?v=20261207-companion5">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/study.css') }}?v=20261212-atlas5">
   </head>
   <body class="study-reader-page">
     {% set boot_book = book if book is defined and book else {} %}
@@ -51,11 +51,25 @@
           <a class="reader-return-btn" id="readerReturnLink" href="/study">← 归架</a>
         </div>
 
-        <div class="reader-book-crumb" id="readerCrumb">
-          <strong>《{{ boot_book.get('title', '展卷阅读') if boot_book is mapping else '展卷阅读' }}》</strong>
+        <div class="reader-crumb-wrap">
+          <div class="reader-book-crumb" id="readerCrumb">
+            <strong>《{{ boot_book.get('title', '展卷阅读') if boot_book is mapping else '展卷阅读' }}》</strong>
+          </div>
+          <span class="atlas-crumb-unit" id="atlasTopbarUnitTag" hidden></span>
         </div>
 
         <div class="reader-top-right">
+          <button
+            class="zhipi-toggle-btn is-active"
+            id="zhipiToggleBtn"
+            type="button"
+            aria-pressed="true"
+            title="开启或隐藏朱批圈点（已标注章节永久缓存秒开）"
+          >
+            <span class="zhipi-toggle-dot" aria-hidden="true"></span>
+            <span class="zhipi-toggle-text" id="zhipiToggleLabel">朱批</span>
+          </button>
+
           <button
             class="companion-toggle-btn"
             id="companionToggleBtn"
@@ -104,6 +118,16 @@
         </div>
       </header>
 
+      <!-- 读中顶部「本单元问题」吸顶轻提示条（仅 Atlas v5 章节且滚出首尾匣时自动显露） -->
+      <div class="atlas-sticky-qbar" id="atlasStickyQuestionBar" aria-hidden="true" hidden>
+        <div class="atlas-sqb-pill">
+          <span class="atlas-sqb-tag">本单元问题</span>
+          <button type="button" class="atlas-sqb-text" id="atlasSqbText" title="点击重新打开阅读前奏"></button>
+          <button type="button" class="atlas-sqb-open" id="atlasSqbOpenBtn">重看前奏 ⌄</button>
+          <button type="button" class="atlas-sqb-close" id="atlasSqbCloseBtn" aria-label="本次收起提示条" title="本次收起提示条">✕</button>
+        </div>
+      </div>
+
       <!-- 添加书签小笺弹窗（固定展开于顶栏右上角下方） -->
       <div class="bookmark-popover" id="bookmarkPopover" hidden>
         <div class="bookmark-popover-title">
@@ -126,12 +150,19 @@
 
       <!-- 2. 书页左侧竖排「索引耳签」 -->
       <div class="sheet-index-tabs" aria-label="册页索引耳签">
-        <button class="index-ear-tab" id="earTocBtn" type="button" title="拉开卷目目录">
-          <span class="ear-tab-label">卷目</span>
+        <button class="index-ear-tab" id="earTocBtn" type="button" title="查看目录">
+          <span class="ear-tab-label">目录</span>
         </button>
         <button class="index-ear-tab is-cinnabar" id="earBmBtn" type="button" title="查看本书书签">
           <span class="ear-tab-label">书签</span>
           <span class="ear-count-dot" id="earBmCount"{% if boot_bookmarks | length == 0 %} hidden{% endif %}>{{ boot_bookmarks | length }}</span>
+        </button>
+        <button class="index-ear-tab is-ref" id="earRefBtn" type="button" title="参考索引与批注设置">
+          <span class="ear-tab-label">参考索引</span>
+          <span class="ear-count-dot" id="earRefCount"{% if (boot_book.reference_books | default([]) | length) == 0 %} hidden{% endif %}>{{ boot_book.reference_books | default([]) | length }}</span>
+        </button>
+        <button class="index-ear-tab is-atlas" id="earAtlasBtn" type="button" title="全书总纲与本章脉络" hidden>
+          <span class="ear-tab-label">总纲</span>
         </button>
       </div>
 
@@ -144,13 +175,70 @@
               <div class="epub-stage" id="epubContainer">
                 <div class="epub-paged-viewport" id="epubPagedViewport">
                   <div class="epub-paged-track" id="epubPagedTrack">
-                    <header class="epub-chapter-head">
-                      <p class="epub-chapter-kicker" id="epubChapterKicker">展卷</p>
+                    <svg class="zhipi-svg-layer" id="zhipiSvgLayer" aria-hidden="true"></svg>
+                    <div class="zhipi-hit-layer" id="zhipiHitLayer"></div>
+                    <header class="epub-chapter-head" id="epubChapterHead">
+                      <div class="epub-chapter-kicker-row">
+                        <p class="epub-chapter-kicker" id="epubChapterKicker">展卷</p>
+                        <div class="atlas-unit-dots" id="atlasUnitDots" hidden></div>
+                      </div>
                       <h1 class="epub-chapter-title" id="epubChapterTitle">正在加载章节…</h1>
+                      <p class="atlas-unit-subtitle" id="atlasUnitSubtitle" hidden></p>
                     </header>
+
+                    <!-- 首匣：卷首前奏卡（仅 Atlas v5 章节显露） -->
+                    <button type="button" class="atlas-gate-card" id="atlasPreludeGate" aria-haspopup="dialog" hidden>
+                      <div class="atlas-gate-top">
+                        <span class="atlas-gate-eyebrow">
+                          <span class="atlas-gate-seal">读前</span>
+                          <span id="atlasPreludeMeta">阅读前奏 · 约 2 分钟</span>
+                        </span>
+                        <span class="atlas-gate-badges" id="atlasPreludeBadges"></span>
+                      </div>
+                      <p class="atlas-gate-relay" id="atlasPreludeRelay"></p>
+                      <p class="atlas-gate-question" id="atlasPreludeQuestion"></p>
+                      <div class="atlas-gate-foot">
+                        <span class="atlas-gate-hint">承上启下 · 带着困惑进正文，点窗口外随时收回</span>
+                        <span class="atlas-gate-cta">展开阅读前奏 ↗</span>
+                      </div>
+                    </button>
+
+                    <div class="atlas-prose-divider" id="atlasProseDivider" hidden>正 文 · 仅 留 词 条 注 解 与 伴 读</div>
+
                     <div class="epub-content" id="epubContent">
                       <div class="epub-loading-state">正在展开纸页…</div>
                     </div>
+
+                    <!-- EPUB 合卷重印去重友好提示（仅 Spine 18 末单元显露） -->
+                    <div class="atlas-dup-notice" id="atlasDuplicateNotice" hidden></div>
+
+                    <!-- 尾匣：卷尾回望与延伸卡（与首匣完全对称，仅 Atlas v5 章节显露） -->
+                    <button type="button" class="atlas-gate-card is-recap" id="atlasRecapGate" aria-haspopup="dialog" hidden>
+                      <div class="atlas-gate-top">
+                        <span class="atlas-gate-eyebrow">
+                          <span class="atlas-gate-seal">读后</span>
+                          <span id="atlasRecapMeta">阅读回望 · 论证路径 · 延伸交锋</span>
+                        </span>
+                        <span class="atlas-gate-badges" id="atlasRecapBadges"></span>
+                      </div>
+                      <p class="atlas-gate-relay" id="atlasRecapRelay"></p>
+                      <p class="atlas-gate-question" id="atlasRecapQuestion"></p>
+                      <div class="atlas-gate-foot">
+                        <span class="atlas-gate-hint">重温问题 · 苏格拉底式聊聊 · 看本单元如何引出下一问</span>
+                        <span class="atlas-gate-cta">展开回望与延伸 ↗</span>
+                      </div>
+                    </button>
+
+                    <!-- 底部逻辑单元翻页（Atlas v5 章节无缝跨单元/跨章翻卷） -->
+                    <nav class="atlas-unit-pager" id="atlasUnitPager" aria-label="逻辑单元翻页" hidden>
+                      <button type="button" class="atlas-pager-btn" id="atlasPrevUnitBtn">← 上一逻辑单元</button>
+                      <div class="atlas-pager-info">
+                        <strong id="atlasPagerTitle"></strong>
+                        <span id="atlasPagerSec"></span>
+                      </div>
+                      <button type="button" class="atlas-pager-btn" id="atlasNextUnitBtn">下一逻辑单元 →</button>
+                    </nav>
+
                     <nav class="chapter-scroll-footer" id="chapterScrollFooter" aria-label="章节翻卷">
                       <button type="button" class="btn-ink-ghost" id="btnScrollPrevChap">← 上一章</button>
                       <button type="button" class="btn-ink-ghost" id="btnScrollNextChap">下一章 →</button>
@@ -185,6 +273,21 @@
               </p>
             </div>
           </header>
+
+          <!-- 右侧伴读顶部：苏格拉底单元问题自动注入条（仅 Atlas v5 章节显露） -->
+          <div class="atlas-comp-bar" id="atlasCompanionBar" hidden>
+            <div class="atlas-comp-bar-top">
+              <span class="atlas-comp-unit-label" id="atlasCompUnitLabel">已注入当前单元问题</span>
+              <div class="atlas-comp-mode-pills" role="group" aria-label="伴读回应方式">
+                <button type="button" class="atlas-comp-mode-pill is-active" id="atlasModeSocraticBtn" data-atlas-cmode="socratic">苏格拉底引导</button>
+                <button type="button" class="atlas-comp-mode-pill" id="atlasModeDirectBtn" data-atlas-cmode="direct">直接讲解</button>
+              </div>
+            </div>
+            <p class="atlas-comp-question" id="atlasCompQuestion"></p>
+            <div class="atlas-comp-bar-foot">
+              <button type="button" class="atlas-comp-starter-btn" id="atlasCompStarterBtn">请伴读先抛一问 →</button>
+            </div>
+          </div>
 
           <div class="companion-messages" id="companionMessages" aria-live="polite">
             <p class="companion-empty-hint" id="companionEmptyHint">划选左侧正文点 ❝ 即可引用，或在下方直接落笔共读。</p>
@@ -322,15 +425,44 @@
       <div class="reader-bottom-rail" aria-hidden="true">
         <div class="reader-bottom-fill" id="readerBottomFill"></div>
       </div>
+
+      <!-- 高于当前页面的统一「宣纸卷匣浮窗」（承载读前前奏与读后回望/延伸阅读） -->
+      <div class="atlas-modal-backdrop" id="atlasModalBackdrop" role="dialog" aria-modal="true" aria-hidden="true" hidden>
+        <div class="atlas-elevated-modal" id="atlasElevatedModal">
+          <div class="atlas-modal-head">
+            <div class="atlas-modal-head-top">
+              <div class="atlas-modal-head-titles">
+                <div class="atlas-modal-kicker" id="atlasModalKicker"></div>
+                <h2 class="atlas-modal-title" id="atlasModalTitle"></h2>
+              </div>
+              <button type="button" class="atlas-modal-close-btn" id="atlasModalCloseBtn" aria-label="收起浮窗" title="收起浮窗 (Esc)">✕</button>
+            </div>
+            <div class="atlas-modal-tabs-bar" id="atlasModalTabsBar" hidden>
+              <div class="atlas-modal-tabs" role="tablist">
+                <button type="button" class="atlas-modal-tab is-active" id="atlasTabRecapBtn" data-atlas-mtab="recap">一、阅读回望与接力</button>
+                <button type="button" class="atlas-modal-tab" id="atlasTabExtBtn" data-atlas-mtab="extension">二、延伸阅读 · 互文与交锋</button>
+              </div>
+              <button type="button" class="atlas-plain-master-btn is-on" id="atlasPlainMasterBtn" hidden>原典译注：全显</button>
+            </div>
+          </div>
+          <div class="atlas-modal-body" id="atlasModalBody"></div>
+          <div class="atlas-modal-foot" id="atlasModalFoot"></div>
+        </div>
+      </div>
+
+      <!-- 视口级朱批注解小笺浮层（避免被分页或卷轴 overflow:hidden 裁切） -->
+      <div class="zhipi-popover-host" id="zhipiPopoverHost"></div>
     </div>
 
-    <!-- 左侧滑出抽屉（卷目 / 书签） -->
+    <!-- 左侧滑出抽屉（目录 / 书签 / 参考索引） -->
     <div class="drawer-backdrop" id="drawerBackdrop"></div>
-    <aside class="reader-drawer" id="readerDrawer" aria-label="卷目与书签" aria-hidden="true">
+    <aside class="reader-drawer" id="readerDrawer" aria-label="目录、书签与参考索引" aria-hidden="true">
       <div class="drawer-head">
         <div class="drawer-tabs">
-          <button class="drawer-tab-btn is-active" id="drawerTabToc" type="button">卷目目录</button>
-          <button class="drawer-tab-btn" id="drawerTabBm" type="button">本书书签</button>
+          <button class="drawer-tab-btn is-active" id="drawerTabToc" type="button">目录</button>
+          <button class="drawer-tab-btn" id="drawerTabBm" type="button">书签</button>
+          <button class="drawer-tab-btn" id="drawerTabZhipi" type="button">参考索引</button>
+          <button class="drawer-tab-btn" id="drawerTabAtlas" type="button" hidden>总纲</button>
         </div>
         <button type="button" class="bm-remove-btn" id="closeDrawerBtn" aria-label="关闭抽屉" style="font-size:0.9rem">✕</button>
       </div>
@@ -342,7 +474,9 @@
     <script>
       window.BLOG_CSRF_TOKEN = "{{ csrf_token() }}";
     </script>
-    <script id="study-reader-boot" type="application/json">{{ {"book": boot_book, "bookmarks": boot_bookmarks} | tojson }}</script>
-    <script src="{{ url_for('static', filename='js/study_reader.js') }}?v=20261207-companion5"></script>
+    <script id="study-reader-boot" type="application/json">{{ {"book": boot_book, "bookmarks": boot_bookmarks, "shelf_books": boot_shelf_books | default([])} | tojson }}</script>
+    <script src="{{ url_for('static', filename='js/study_sketch.js') }}?v=20261212-atlas5"></script>
+    <script src="{{ url_for('static', filename='js/study_atlas.js') }}?v=20261212-atlas5"></script>
+    <script src="{{ url_for('static', filename='js/study_reader.js') }}?v=20261212-atlas5"></script>
   </body>
 </html>
