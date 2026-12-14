@@ -3,10 +3,11 @@
 
     // 动作的记法决定表格形态。录入时不选，跟着动作走。
     const KINDS = {
-        深蹲: "bilateral", 分腿蹲: "unilateral", 单腿深蹲: "unilateral", 臀桥: "bilateral", 提踵: "bilateral", 哑铃摇摆: "bilateral",
+        深蹲: "bilateral", 分腿蹲: "unilateral", 单腿深蹲: "unilateral", 臀桥: "bilateral", 提踵: "bilateral", 哑铃摇摆: "bilateral", 罗马尼亚硬拉: "unilateral",
         弯举: "unilateral", 划船: "unilateral", 卧推: "unilateral", 抬腕: "unilateral",
         飞鸟: "unilateral", 反向飞鸟: "unilateral", 侧平举: "unilateral", 肩外旋: "unilateral",
-        俯卧撑: "bodyweight",
+        直臂上拉: "bilateral",
+        俯卧撑: "bodyweight", 卷腹: "bodyweight",
         平板支撑: "static",
     };
 

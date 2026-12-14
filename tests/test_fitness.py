@@ -9,6 +9,8 @@ from app.auth import ADMIN_SESSION_KEY, CSRF_SESSION_KEY
 from app.database import BodyMetric, Workout
 from app.fitness_activity import activity_summary, build_body_chart, build_chart
 from app.fitness_model import (
+    MOVEMENT_KIND,
+    MOVEMENT_PART,
     balance,
     exercise_totals,
     movement_kind,
@@ -161,6 +163,47 @@ class FitnessModelTest(unittest.TestCase):
         points = trend_points(sessions, window=3)
         self.assertEqual([point["date"] for point in points], ["2026-09-07"])
         self.assertEqual(points[0]["value"], 200.0)
+
+    def test_straight_arm_pullover_is_registered_and_synced_with_frontend(self):
+        self.assertEqual(MOVEMENT_KIND.get("直臂上拉"), "bilateral")
+        self.assertEqual(MOVEMENT_PART.get("直臂上拉"), "上肢")
+        totals = exercise_totals(bilateral("直臂上拉", (11.5, 10), (10.0, 10)))
+        self.assertEqual(totals["kind"], "bilateral")
+        self.assertEqual(totals["reps"], 20)
+        self.assertEqual(totals["volume"], 215.0)
+
+        javascript = (Path(__file__).resolve().parents[1]
+                      / "static" / "js" / "fitness.js").read_text(encoding="utf-8")
+        block = re.search(r"const KINDS = \{(.*?)\};", javascript, re.S)
+        self.assertIsNotNone(block)
+        js_kinds = dict(re.findall(r'([^\s:,]+)\s*:\s*"([^"]+)"', block.group(1)))
+        self.assertEqual(js_kinds, MOVEMENT_KIND)
+
+    def test_rdl_and_crunch_are_registered_and_mix_cleanly_with_bodyweight_split_squat(self):
+        self.assertEqual(MOVEMENT_KIND.get("罗马尼亚硬拉"), "unilateral")
+        self.assertEqual(MOVEMENT_PART.get("罗马尼亚硬拉"), "下肢")
+        self.assertEqual(MOVEMENT_KIND.get("卷腹"), "bodyweight")
+        self.assertEqual(MOVEMENT_PART.get("卷腹"), "核心")
+
+        session = workout("2026-12-12", "下肢", [
+            unilateral("分腿蹲", (0, 10, 10), (0, 10, 10), (0, 10, 10)),
+            unilateral("罗马尼亚硬拉", (10.0, 10, 10), (10.0, 10, 10)),
+            {"name": "卷腹", "sets": [
+                {"weight": None, "left": 12, "right": None, "variant": "标准", "note": "平凳摸膝短程卷腹"},
+                {"weight": None, "left": 10, "right": None, "variant": "标准", "note": ""},
+            ]},
+        ])
+        split_totals = exercise_totals(session.exercises[0])
+        rdl_totals = exercise_totals(session.exercises[1])
+        crunch_totals = exercise_totals(session.exercises[2])
+        self.assertEqual(split_totals["volume"], 0)
+        self.assertEqual((split_totals["left"], split_totals["right"]), (30, 30))
+        self.assertEqual(rdl_totals["volume"], 400.0)
+        self.assertEqual((rdl_totals["left"], rdl_totals["right"]), (20, 20))
+        self.assertIsNone(crunch_totals["volume"])
+        self.assertEqual(crunch_totals["reps"], 22)
+        day_totals = workout_totals(session)
+        self.assertEqual(day_totals, {"volume": 400.0, "sets": 7, "partial": False})
 
 
 class FitnessChartTest(unittest.TestCase):
@@ -600,6 +643,66 @@ class FitnessRouteTest(unittest.TestCase):
 
     def test_saving_requires_the_csrf_token(self):
         self.assertEqual(self.client.post("/fitness", json={"day_type": "休息"}).status_code, 403)
+
+    def test_straight_arm_pullover_renders_and_saves_as_bilateral(self):
+        html = self.client.get("/fitness").get_data(as_text=True)
+        self.assertIn('data-move="直臂上拉" data-kind="bilateral">', html)
+        response = self.post({
+            "entry_date": self.today(),
+            "exercises": [{"name": "直臂上拉", "sets": [
+                {"weight": 11.5, "left": 10, "right": None, "note": "平凳仰卧首秀"},
+                {"weight": 10.0, "left": 10, "right": None, "note": ""},
+            ]}],
+        })
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["totals"]["volume"], 215.0)
+        saved = self.database.saved[-1]
+        self.assertEqual(saved.day_type, "上肢")
+        self.assertEqual(saved.exercises[0]["sets"][0]["right"], None)
+
+    def test_rdl_and_crunch_render_and_save_properly(self):
+        html = self.client.get("/fitness").get_data(as_text=True)
+        self.assertIn('data-move="罗马尼亚硬拉" data-kind="unilateral">', html)
+        self.assertIn('data-move="卷腹" data-kind="bodyweight">', html)
+        response = self.post({
+            "entry_date": self.today(),
+            "day_type": "下肢",
+            "exercises": [
+                {"name": "分腿蹲", "sets": [
+                    {"weight": 0, "left": 10, "right": 10, "note": "研博平凳垫脚"},
+                    {"weight": 0, "left": 10, "right": 10, "note": ""},
+                    {"weight": 0, "left": 10, "right": 10, "note": ""},
+                ]},
+                {"name": "罗马尼亚硬拉", "sets": [
+                    {"weight": 10.0, "left": 10, "right": 10, "note": "双持开荒首秀"},
+                    {"weight": 10.0, "left": 10, "right": 10, "note": ""},
+                ]},
+                {"name": "卷腹", "sets": [
+                    {"weight": None, "left": 12, "right": None, "variant": "标准", "note": "平凳摸膝短程卷腹"},
+                    {"weight": None, "left": 10, "right": None, "variant": "标准", "note": ""},
+                ]},
+            ],
+        })
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["totals"], {"volume": 400.0, "sets": 7, "partial": False})
+        rendered = self.client.get("/fitness").get_data(as_text=True)
+        self.assertIn('data-exercise="分腿蹲" data-kind="unilateral"', rendered)
+        self.assertIn('data-exercise="罗马尼亚硬拉" data-kind="unilateral"', rendered)
+        self.assertIn('data-exercise="卷腹" data-kind="bodyweight"', rendered)
+        self.assertIn("400 kg", rendered)
+        self.assertIn("自重", rendered)
+
+        # 验证作为历史记录在月份归档卡片中的渲染效果
+        saved = self.database.saved[-1]
+        self.database.workouts["2026-09-18"] = workout("2026-09-18", saved.day_type, saved.exercises, note="腿腹破冰")
+        archive_html = self.client.get("/fitness?month=2026-09").get_data(as_text=True)
+        card = archive_html[archive_html.index('datetime="2026-09-18"'):]
+        card = card[:card.index("</article>")]
+        self.assertIn("7 组", card)
+        self.assertIn("400 kg", card)
+        self.assertIn("10 kg", card)
+        self.assertIn("自重", card)
+        self.assertIn("标准", card)
 
 
 class FitnessImportTest(unittest.TestCase):
