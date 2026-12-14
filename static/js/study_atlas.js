@@ -796,7 +796,7 @@
         recapTab = tab === "extension" ? "extension" : "recap";
         recapNoteExpanded = false;
       }
-      renderModal();
+      renderModal({ resetScroll: true });
       const bd = document.getElementById("atlasModalBackdrop");
       if (bd) {
         bd.hidden = false;
@@ -888,7 +888,7 @@
       }, 2200);
     }
 
-    function renderModal() {
+    function renderModal(renderOpts) {
       const u = curUnit();
       const units = getUnits();
       if (!u || !currentChapterAtlas || !modalMode) return;
@@ -901,6 +901,9 @@
       const body = document.getElementById("atlasModalBody");
       const foot = document.getElementById("atlasModalFoot");
       if (!modal || !body || !foot) return;
+
+      const resetScroll = Boolean(renderOpts && renderOpts.resetScroll);
+      const prevScrollTop = resetScroll ? 0 : body.scrollTop;
 
       const isRecap = modalMode === "recap";
       modal.classList.toggle("is-recap-mode", isRecap);
@@ -984,7 +987,6 @@
           </div>
         `;
 
-        body.scrollTop = 0;
         document.getElementById("atlasStartReadingBtn")?.addEventListener("click", () => closeModal(false));
         document.getElementById("atlasChatBeforeReadBtn")?.addEventListener("click", () => {
           closeModal(false);
@@ -1131,8 +1133,7 @@
           });
           document.getElementById("atlasSwitchToExtBtn")?.addEventListener("click", () => {
             recapTab = "extension";
-            renderModal();
-            body.scrollTop = 0;
+            renderModal({ resetScroll: true });
           });
           body.querySelectorAll("[data-atlas-step-idx]").forEach((btn) => {
             btn.addEventListener("click", () => {
@@ -1284,6 +1285,8 @@
           renderModal();
         });
       });
+
+      body.scrollTop = resetScroll ? 0 : prevScrollTop;
     }
 
     // ==================== 6. 左抽屉「总纲」：本章逻辑单元接力链 + 全书总纲树 ====================
@@ -1305,6 +1308,7 @@
 
     function renderDrawerOverview(container) {
       if (!container) return;
+      const prevScrollTop = container.scrollTop;
       container.replaceChildren();
 
       if (!overview) {
@@ -1411,6 +1415,7 @@
 
       wrap.innerHTML = html;
       container.appendChild(wrap);
+      container.scrollTop = prevScrollTop;
 
       wrap.querySelectorAll("[data-atlas-drawer-unit]").forEach((btn) => {
         btn.addEventListener("click", () => {
@@ -1689,9 +1694,7 @@
       document.querySelectorAll("[data-atlas-mtab]").forEach((btn) => {
         btn.addEventListener("click", () => {
           recapTab = btn.dataset.atlasMtab === "extension" ? "extension" : "recap";
-          renderModal();
-          const body = document.getElementById("atlasModalBody");
-          if (body) body.scrollTop = 0;
+          renderModal({ resetScroll: true });
         });
       });
 

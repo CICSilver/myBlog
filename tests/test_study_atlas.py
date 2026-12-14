@@ -384,7 +384,7 @@ class StudyAtlasTestCase(unittest.TestCase):
             'id="atlasUnitPager"',
             'id="atlasCompanionBar"',
             'id="atlasModalBackdrop"',
-            "study_atlas.js?v=20261212-atlas5",
+            "study_atlas.js?v=20261214-atlas6",
         ):
             self.assertIn(v5_anchor, html)
         for removed_v1 in ('id="atlasSkimBtn"', 'id="atlasAsidePanel"'):

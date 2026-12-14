@@ -451,7 +451,7 @@ class StudyCompanionTest(unittest.TestCase):
             'id="drawerTabZhipi"',
             'study.css?v=20261212-atlas5',
             'study_sketch.js?v=20261212-atlas5',
-            'study_atlas.js?v=20261212-atlas5',
+            'study_atlas.js?v=20261214-atlas6',
             'study_reader.js?v=20261212-atlas5',
             'id="epubContent"',
             'id="sheetBookmarkBtn"',
