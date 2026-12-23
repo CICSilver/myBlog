@@ -4,7 +4,7 @@
 录入界面据此长出对应形态的表格，而不是让记录的人每次去选：
 
     bilateral   双侧同时完成，reps 是这一组的总次数（深蹲、臀桥、提踵、哑铃摇摆、直臂上拉）
-    unilateral  单侧轮流完成，左右各记一个次数（弯举、划船、卧推、抬腕、飞鸟、反向飞鸟、侧平举、肩外旋、分腿蹲、单腿深蹲、罗马尼亚硬拉）
+    unilateral  单侧轮流完成，左右各记一个次数（弯举、划船、卧推、上斜卧推、抬腕、飞鸟、反向飞鸟、侧平举、肩外旋、分腿蹲、单腿深蹲、罗马尼亚硬拉）
     bodyweight  自重，只有次数，没有重量可填（俯卧撑、卷腹）
     static      静力保持，只有秒数，没有重量和次数（平板支撑）
 """
@@ -24,6 +24,7 @@ MOVEMENTS = (
     ("弯举", "unilateral", "上肢"),
     ("划船", "unilateral", "上肢"),
     ("卧推", "unilateral", "上肢"),
+    ("上斜卧推", "unilateral", "上肢"),
     ("抬腕", "unilateral", "上肢"),
     ("飞鸟", "unilateral", "上肢"),
     ("反向飞鸟", "unilateral", "上肢"),
@@ -49,6 +50,10 @@ DAY_TYPES = ("上肢", "下肢", "休息")
 
 # 手头哑铃的档位。录入时从这里选，避免把 6.5 打成 65。
 DUMBBELL_STEPS = (4.5, 5.5, 6.5, 8.0, 9.0, 10.0)
+
+# 需要记录靠背倾角的动作及常用哑铃凳角度档位（单位：度）。
+ANGLED_MOVEMENTS = ("上斜卧推",)
+ANGLE_STEPS = (15, 30, 45, 60)
 
 
 def movement_kind(name):
@@ -82,7 +87,8 @@ def set_volume(entry, kind):
 
 
 def set_runs(exercise, kind=None):
-    """按录入顺序，把相邻的、重量相同的组并成一段；自重动作按做法（和加重）分段。
+    """按录入顺序，把相邻的、重量相同的组并成一段；自重动作按做法（和加重）分段；
+    带角度的动作同时按度数分段。
 
     归档里要能看出“上次 10 kg 一组做了几个”，只报总数和重量区间是看不出来的。
     只并相邻的，不按重量重排：先 10 kg 再降到 8 kg 的递减组，排过序就看不出来了。
@@ -90,14 +96,15 @@ def set_runs(exercise, kind=None):
     kind = kind or movement_kind(exercise.get("name"))
     runs = []
     for entry in exercise.get("sets") or []:
+        angle = entry.get("angle")
         if kind == "static":
-            key = (None, None)
+            key = (None, None, None)
         elif kind == "bodyweight":
-            key = (entry.get("variant") or BODYWEIGHT_VARIANTS[0], entry.get("weight"))
+            key = (entry.get("variant") or BODYWEIGHT_VARIANTS[0], entry.get("weight"), None)
         else:
-            key = (None, entry.get("weight"))
-        if not runs or (runs[-1]["variant"], runs[-1]["weight"]) != key:
-            runs.append({"variant": key[0], "weight": key[1], "sets": []})
+            key = (None, entry.get("weight"), angle)
+        if not runs or (runs[-1]["variant"], runs[-1]["weight"], runs[-1]["angle"]) != key:
+            runs.append({"variant": key[0], "weight": key[1], "angle": key[2], "sets": []})
         runs[-1]["sets"].append(entry)
     return runs
 
@@ -228,8 +235,11 @@ def records(workouts):
                 if (current is None
                         or entry["weight"] > current["weight"]
                         or (entry["weight"] == current["weight"] and reps > current["reps"])):
-                    best[name] = {"weight": entry["weight"], "reps": reps, "unit": "次",
-                                  "date": workout.entry_date}
+                    record = {"weight": entry["weight"], "reps": reps, "unit": "次",
+                              "date": workout.entry_date}
+                    if entry.get("angle") is not None:
+                        record["angle"] = entry.get("angle")
+                    best[name] = record
     return [(name, best[name]) for name, _, _ in MOVEMENTS if name in best]
 
 

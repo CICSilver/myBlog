@@ -9,6 +9,8 @@ from app.auth import ADMIN_SESSION_KEY, CSRF_SESSION_KEY
 from app.database import BodyMetric, Workout
 from app.fitness_activity import activity_summary, build_body_chart, build_chart
 from app.fitness_model import (
+    ANGLE_STEPS,
+    ANGLED_MOVEMENTS,
     MOVEMENT_KIND,
     MOVEMENT_PART,
     balance,
@@ -204,6 +206,35 @@ class FitnessModelTest(unittest.TestCase):
         self.assertEqual(crunch_totals["reps"], 22)
         day_totals = workout_totals(session)
         self.assertEqual(day_totals, {"volume": 400.0, "sets": 7, "partial": False})
+
+    def test_incline_bench_is_registered_and_splits_runs_by_angle(self):
+        self.assertEqual(MOVEMENT_KIND.get("上斜卧推"), "unilateral")
+        self.assertEqual(MOVEMENT_PART.get("上斜卧推"), "上肢")
+        self.assertIn("上斜卧推", ANGLED_MOVEMENTS)
+        self.assertEqual(ANGLE_STEPS, (15, 30, 45, 60))
+
+        ex = {
+            "name": "上斜卧推",
+            "sets": [
+                {"weight": 11.5, "left": 7, "right": 7, "angle": 30, "note": "饭后"},
+                {"weight": 11.5, "left": 11, "right": 11, "angle": 15, "note": ""},
+                {"weight": 11.5, "left": 10, "right": 10, "angle": 15, "note": ""},
+            ],
+        }
+        runs = set_runs(ex)
+        self.assertEqual(
+            [(r["angle"], r["weight"], len(r["sets"])) for r in runs],
+            [(30, 11.5, 1), (15, 11.5, 2)],
+        )
+        totals = exercise_totals(ex)
+        self.assertEqual(totals["kind"], "unilateral")
+        self.assertEqual((totals["left"], totals["right"]), (28, 28))
+        self.assertEqual(totals["volume"], 11.5 * 56)
+
+        best = dict(records([workout("2026-12-10", "上肢", [ex])]))
+        self.assertEqual(best["上斜卧推"]["weight"], 11.5)
+        self.assertEqual(best["上斜卧推"]["reps"], 11)
+        self.assertEqual(best["上斜卧推"]["angle"], 15)
 
 
 class FitnessChartTest(unittest.TestCase):
@@ -704,6 +735,76 @@ class FitnessRouteTest(unittest.TestCase):
         self.assertIn("自重", card)
         self.assertIn("标准", card)
 
+    def test_incline_bench_renders_saves_repeats_and_displays_angle_runs(self):
+        html = self.client.get("/fitness").get_data(as_text=True)
+        self.assertIn('data-move="上斜卧推" data-kind="unilateral" data-angled="1">', html)
+        self.assertIn('data-angled="上斜卧推"', html)
+        self.assertIn('data-angles="15,30,45,60"', html)
+
+        # 非法角度与带角度空组应被拒绝
+        bad_angle = self.post({
+            "entry_date": self.today(),
+            "day_type": "上肢",
+            "exercises": [{"name": "上斜卧推", "sets": [
+                {"weight": 11.5, "left": 10, "right": 10, "angle": 90}
+            ]}],
+        })
+        self.assertEqual(bad_angle.status_code, 400)
+        self.assertIn("角度", bad_angle.get_json()["message"])
+
+        empty_angled = self.post({
+            "entry_date": self.today(),
+            "day_type": "上肢",
+            "exercises": [{"name": "上斜卧推", "sets": [{"angle": 15}]}],
+        })
+        self.assertEqual(empty_angled.status_code, 400)
+        self.assertIn("空组", empty_angled.get_json()["message"])
+
+        # 正常保存不同角度的上斜卧推 + 普通平板卧推（不塞多余 angle 字段）
+        response = self.post({
+            "entry_date": self.today(),
+            "exercises": [
+                {"name": "卧推", "sets": [
+                    {"weight": 13.5, "left": 11, "right": 11, "note": ""}
+                ]},
+                {"name": "上斜卧推", "sets": [
+                    {"weight": 11.5, "left": 7, "right": 7, "angle": 30, "note": "饭后"},
+                    {"weight": 11.5, "left": 11, "right": 11, "angle": 15, "note": ""},
+                    {"weight": None, "left": 8, "right": 8, "note": ""},
+                ]},
+            ],
+        })
+        self.assertEqual(response.status_code, 200)
+        saved = self.database.saved[-1]
+        self.assertEqual(saved.day_type, "上肢")
+        self.assertNotIn("angle", saved.exercises[0]["sets"][0])
+        self.assertEqual(saved.exercises[1]["sets"][0]["angle"], 30)
+        self.assertEqual(saved.exercises[1]["sets"][1]["angle"], 15)
+        self.assertIsNone(saved.exercises[1]["sets"][2]["angle"])
+
+        # 当日回显应渲染角度控件与选中状态
+        rendered = self.client.get("/fitness").get_data(as_text=True)
+        self.assertIn('data-exercise="上斜卧推" data-kind="unilateral" data-angled="1"', rendered)
+        self.assertIn('<option value="30" selected>30°</option>', rendered)
+        self.assertIn('<option value="15" selected>15°</option>', rendered)
+
+        # 归档卡片与个人记录、套用上次模板应正确渲染角度
+        self.database.workouts["2026-09-18"] = workout(
+            "2026-09-18", saved.day_type, saved.exercises
+        )
+        del self.database.workouts[self.today()]
+        archive_html = self.client.get("/fitness?month=2026-09").get_data(as_text=True)
+        card = archive_html[archive_html.index('datetime="2026-09-18"'):]
+        card = card[:card.index("</article>")]
+        self.assertIn("30° · 11.5 kg", card)
+        self.assertIn("15° · 11.5 kg", card)
+        self.assertIn("未记重量", card)
+        self.assertIn("15°", archive_html)
+
+        today_html = self.client.get("/fitness").get_data(as_text=True)
+        self.assertIn('"angle": 30', today_html)
+        self.assertIn('"angle": 15', today_html)
+
 
 class FitnessImportTest(unittest.TestCase):
     """导入脚本不是包的一部分，按路径加载。"""
@@ -952,9 +1053,11 @@ function createHarness(opts = {}) {
   const stack = makeElement("div", { dataset: { exerciseStack: "" } });
   form.appendChild(stack);
 
+  const exName = opts.exerciseName || "弯举";
+  const isAngled = Boolean(opts.isAngled);
   const card = makeElement("article", {
-    className: "fit-exercise is-unilateral",
-    dataset: { exercise: "弯举", kind: "unilateral" }
+    className: "fit-exercise is-unilateral" + (isAngled ? " is-angled" : ""),
+    dataset: Object.assign({ exercise: exName, kind: "unilateral" }, isAngled ? { angled: "1" } : {})
   });
   const cardVol = makeElement("span", { dataset: { exerciseVolume: "" }, textContent: "—" });
   const cardIdx = makeElement("span", { className: "fit-exercise-index" });
@@ -963,6 +1066,11 @@ function createHarness(opts = {}) {
   card.appendChild(cardSides);
   card.appendChild(cardVol);
   const setRow = makeElement("div", { className: "fit-set", dataset: { set: "" } });
+  let angleSelect = null;
+  if (isAngled) {
+    angleSelect = makeElement("select", { dataset: { field: "angle" }, value: opts.initialAngle || "15" });
+    setRow.appendChild(angleSelect);
+  }
   const wInput = makeElement("input", { dataset: { field: "weight" }, value: opts.initialWeight || "" });
   const lInput = makeElement("input", { dataset: { field: "left" }, value: opts.initialLeft || "" });
   const rInput = makeElement("input", { dataset: { field: "right" }, value: opts.initialRight || "" });
@@ -1088,7 +1196,7 @@ function createHarness(opts = {}) {
   }
 
   return {
-    form, saveState, statusEl, submitBtn, repeatBtn, wInput, lInput, rInput,
+    form, saveState, statusEl, submitBtn, repeatBtn, angleSelect, wInput, lInput, rInput,
     weightBodyInput, localStorage, document, windowObj, calls, advance,
     setFetchResponder(fn) { fetchResponder = fn; }
   };
@@ -1224,6 +1332,25 @@ function createHarness(opts = {}) {
     h.repeatBtn.dispatchEvent({ type: "click" });
     await h.advance(1500);
     assert.strictEqual(h.calls.length, 0, "repeat-last alone must not auto-POST");
+  }
+
+  // 8. Angled movement (上斜卧推) includes angle in payload and auto-saves on angle change
+  {
+    const h = createHarness({
+      exerciseName: "上斜卧推",
+      isAngled: true,
+      initialAngle: "15",
+      initialWeight: "11.5",
+      initialLeft: "10",
+      initialRight: "10",
+      saved: true
+    });
+    h.angleSelect.value = "30";
+    h.angleSelect.dispatchEvent({ type: "change" });
+    await h.advance(500);
+    assert.strictEqual(h.calls.length, 1, "angle change should trigger auto-save");
+    assert.strictEqual(h.calls[0].body.exercises[0].name, "上斜卧推");
+    assert.strictEqual(h.calls[0].body.exercises[0].sets[0].angle, 30);
   }
 
   console.log("ALL_FITNESS_AUTOSAVE_BEHAVIOR_TESTS_PASSED");

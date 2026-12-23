@@ -4,7 +4,7 @@
     // 动作的记法决定表格形态。录入时不选，跟着动作走。
     const KINDS = {
         深蹲: "bilateral", 分腿蹲: "unilateral", 单腿深蹲: "unilateral", 臀桥: "bilateral", 提踵: "bilateral", 哑铃摇摆: "bilateral", 罗马尼亚硬拉: "unilateral",
-        弯举: "unilateral", 划船: "unilateral", 卧推: "unilateral", 抬腕: "unilateral",
+        弯举: "unilateral", 划船: "unilateral", 卧推: "unilateral", 上斜卧推: "unilateral", 抬腕: "unilateral",
         飞鸟: "unilateral", 反向飞鸟: "unilateral", 侧平举: "unilateral", 肩外旋: "unilateral",
         直臂上拉: "bilateral",
         俯卧撑: "bodyweight", 卷腹: "bodyweight",
@@ -198,6 +198,19 @@
     const saveState = form.querySelector("[data-save-state]");
     const rpeHint = form.querySelector("[data-rpe-hint]");
     const weightSteps = (form.dataset.weights || "").split(",").filter(Boolean);
+    const angledMoves = (form.dataset.angled != null ? form.dataset.angled : "上斜卧推")
+        .split(",")
+        .filter(Boolean)
+        .reduce(function (acc, name) {
+            acc[name] = true;
+            return acc;
+        }, {});
+    const parsedAngleSteps = (form.dataset.angles || "15,30,45,60")
+        .split(",")
+        .map(number)
+        .filter(function (v) { return v != null; });
+    const ANGLE_STEPS = parsedAngleSteps.length ? parsedAngleSteps : [15, 30, 45, 60];
+    const DEFAULT_ANGLE = ANGLE_STEPS[0];
 
     function say(message, tone) {
         status.textContent = message || "";
@@ -298,7 +311,24 @@
         });
     }
 
-    function fieldHTML(kind, values) {
+    function angleFieldHTML(angleValue) {
+        const parsed = angleValue == null || angleValue === "" ? null : number(angleValue);
+        let options = "";
+        if (parsed == null) {
+            options += '<option value="" selected>—°</option>';
+        }
+        ANGLE_STEPS.forEach(function (deg) {
+            options += '<option value="' + deg + '"' + (parsed === deg ? " selected" : "") + ">"
+                + deg + "°</option>";
+        });
+        if (parsed != null && ANGLE_STEPS.indexOf(parsed) < 0) {
+            options += '<option value="' + parsed + '" selected>' + parsed + "°</option>";
+        }
+        return '<label class="fit-field is-angle"><select data-field="angle"'
+            + ' aria-label="这一组的角度">' + options + "</select></label>";
+    }
+
+    function fieldHTML(kind, values, angled) {
         values = values || {};
         const box = function (name, placeholder, value, mode, list) {
             return '<label class="fit-field"><input data-field="' + name + '" placeholder="' + placeholder
@@ -319,54 +349,60 @@
                 + ' inputmode="decimal" list="fit-weight-steps" aria-label="加了多少公斤" value="'
                 + (chosen === WEIGHTED && values.weight != null ? values.weight : "") + '"></label>';
         }
+        const angle = angled ? angleFieldHTML(values.angle) : "";
         const weight = box("weight", "kg", values.weight, "decimal", true);
         if (kind === "unilateral") {
-            return weight + box("left", "左", values.left, "numeric") + box("right", "右", values.right, "numeric");
+            return angle + weight + box("left", "左", values.left, "numeric") + box("right", "右", values.right, "numeric");
         }
-        return weight + box("left", "次", values.left, "numeric");
+        return angle + weight + box("left", "次", values.left, "numeric");
     }
 
-    function headHTML(kind) {
+    function headHTML(kind, angled) {
         if (kind === "static") return "<span>组</span><span>时长<i>秒</i></span><span></span>";
         if (kind === "bodyweight") {
             return "<span>组</span><span>次数</span><span>做法</span>"
                 + "<span>加重<i>kg</i></span><span></span>";
         }
+        const angleHead = angled ? "<span>角度</span>" : "";
         if (kind === "unilateral") {
-            return "<span>组</span><span>重量<i>kg</i></span>"
+            return "<span>组</span>" + angleHead + "<span>重量<i>kg</i></span>"
                 + '<span class="is-side">左<i>次</i></span><span class="is-side">右<i>次</i></span><span></span>';
         }
-        return "<span>组</span><span>重量<i>kg</i></span><span>次数</span><span></span>";
+        return "<span>组</span>" + angleHead + "<span>重量<i>kg</i></span><span>次数</span><span></span>";
     }
 
-    function setHTML(kind, values) {
+    function setHTML(kind, values, angled) {
         values = values || {};
         const note = values.note || "";
         const weighted = kind === "bodyweight" && values.variant === WEIGHTED;
         return '<div class="fit-set' + (note ? " has-note" : "")
             + (weighted ? " is-weighted" : "") + '" data-set>'
-            + '<span class="fit-set-index"></span>' + fieldHTML(kind, values)
+            + '<span class="fit-set-index"></span>' + fieldHTML(kind, values, angled)
             + REMOVE_BTN + noteInput(note) + "</div>";
     }
 
     function addExercise(name, sets) {
         const kind = KINDS[name] || "bilateral";
+        const angled = Boolean(angledMoves[name]);
         const card = document.createElement("article");
         card.className = "fit-exercise"
             + (kind === "unilateral" ? " is-unilateral"
                 : kind === "static" ? " is-static"
-                : kind === "bodyweight" ? " is-bodyweight" : "");
+                : kind === "bodyweight" ? " is-bodyweight" : "")
+            + (angled ? " is-angled" : "");
         card.dataset.exercise = name;
         card.dataset.kind = kind;
-        const rows = (sets && sets.length ? sets : [{}])
-            .map(function (values) { return setHTML(kind, values); }).join("");
+        if (angled) card.dataset.angled = "1";
+        const initialSets = sets && sets.length ? sets : [angled ? { angle: DEFAULT_ANGLE } : {}];
+        const rows = initialSets
+            .map(function (values) { return setHTML(kind, values, angled); }).join("");
         card.innerHTML =
             '<div class="fit-exercise-head"><span class="fit-exercise-index"></span><h3>' + name + "</h3>"
             + '<span class="fit-exercise-sides"></span>'
             + '<span class="fit-exercise-volume" data-exercise-volume>—</span>'
             + '<button class="fit-icon-button" type="button" data-remove-exercise aria-label="删除' + name + '">'
             + TRASH_SVG + "</button></div>"
-            + '<div class="fit-sets" data-sets><div class="fit-set-head" aria-hidden="true">' + headHTML(kind)
+            + '<div class="fit-sets" data-sets><div class="fit-set-head" aria-hidden="true">' + headHTML(kind, angled)
             + "</div>" + rows
             + '<button class="fit-ghost-button" type="button" data-add-set>+ 再加一组</button></div>';
         stack.appendChild(card);
@@ -390,15 +426,19 @@
         const addSet = event.target.closest("[data-add-set]");
         if (addSet) {
             const card = addSet.closest(".fit-exercise");
+            const angled = card.dataset.angled === "1" || Boolean(angledMoves[card.dataset.exercise]);
             const rows = card.querySelectorAll("[data-set]");
             const last = rows[rows.length - 1];
             const carry = {};
             if (last) {
-                // 沿用上一组的重量：健身房里单手操作，能少敲一个数是一个。
+                // 沿用上一组的重量与角度：健身房里单手操作，能少敲一个数是一个。
                 const weight = last.querySelector('[data-field="weight"]');
                 if (weight) carry.weight = weight.value;
+                const angle = last.querySelector('[data-field="angle"]');
+                if (angle && angle.value !== "") carry.angle = number(angle.value);
             }
-            addSet.insertAdjacentHTML("beforebegin", setHTML(card.dataset.kind, carry));
+            if (angled && carry.angle == null) carry.angle = DEFAULT_ANGLE;
+            addSet.insertAdjacentHTML("beforebegin", setHTML(card.dataset.kind, carry, angled));
             refresh(card);
             markDirty();
             const next = card.querySelectorAll("[data-set]");
@@ -468,6 +508,7 @@
             return;
         }
         if (event.target.matches("input, textarea, select")) {
+            markDirty();
             scheduleDraft();
             scheduleAutoSave(350);
         }
@@ -529,8 +570,12 @@
             stack.replaceChildren();
             addRow.querySelectorAll("[data-move]").forEach(function (chip) { chip.hidden = false; });
             previous.forEach(function (item) {
+                const angled = Boolean(angledMoves[item.name]);
                 addExercise(item.name, item.sets.map(function (entry) {
-                    return { weight: entry.weight };  // 重量沿用，次数当场填
+                    const carried = { weight: entry.weight };  // 重量与角度沿用，次数当场填
+                    if (entry.angle != null) carried.angle = entry.angle;
+                    else if (angled) carried.angle = DEFAULT_ANGLE;
+                    return carried;
                 }));
             });
             say("已套用上次的动作，次数还要你自己填。", "ok");
@@ -541,6 +586,7 @@
         const exercises = [];
         stack.querySelectorAll(".fit-exercise").forEach(function (card) {
             const kind = card.dataset.kind;
+            const angled = card.dataset.angled === "1" || Boolean(angledMoves[card.dataset.exercise]);
             const sets = [];
             card.querySelectorAll("[data-set]").forEach(function (row) {
                 const field = function (name) {
@@ -578,6 +624,7 @@
                 const note = noteInput ? noteInput.value.trim() : "";
                 const entry = { weight: field("weight"), left: field("left"), note: note };
                 entry.right = kind === "unilateral" ? field("right") : null;
+                if (angled) entry.angle = field("angle");
                 if (entry.weight == null && entry.left == null && entry.right == null && !note) return;
                 sets.push(entry);
             });
@@ -652,6 +699,7 @@
                 if (set.weight != null && (set.weight < 0 || set.weight > 200)) return false;
                 if (set.left != null && !isIntegerInRange(set.left, 1, 500)) return false;
                 if (set.right != null && !isIntegerInRange(set.right, 1, 500)) return false;
+                if (set.angle != null && !isIntegerInRange(set.angle, 5, 85)) return false;
                 return set.weight != null || set.left != null || set.right != null || !!set.note;
             });
         });

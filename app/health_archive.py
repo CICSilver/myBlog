@@ -239,6 +239,13 @@ def _summarize_exercise_brief(exercise):
         best_sec = max((s.get("seconds") or 0 for s in sets), default=0)
         return "%s %d秒" % (display_name, best_sec) if n_sets == 1 else "%s %d组（最长 %d秒）" % (display_name, n_sets, best_sec)
 
+    angles = []
+    for s in sets:
+        ang = s.get("angle")
+        if ang is not None and ang not in angles:
+            angles.append(ang)
+    name_label = display_name + ((" " + "/".join("%s°" % _fmt_num(a) for a in angles)) if angles else "")
+
     weights = [s.get("weight") for s in sets if s.get("weight") is not None and s.get("weight") > 0]
     top_weight = max(weights) if weights else None
 
@@ -249,21 +256,21 @@ def _summarize_exercise_brief(exercise):
             if s.get("left") is not None or s.get("right") is not None
         ]
         if top_weight and rep_mins and len(set(rep_mins)) == 1 and len(rep_mins) == n_sets:
-            return "%s %skg %d×%d" % (display_name, _fmt_num(top_weight), n_sets, rep_mins[0])
+            return "%s %skg %d×%d" % (name_label, _fmt_num(top_weight), n_sets, rep_mins[0])
         if top_weight:
-            return "%s %skg × %d组" % (display_name, _fmt_num(top_weight), n_sets)
-        return "%s 自重 × %d组" % (display_name, n_sets)
+            return "%s %skg × %d组" % (name_label, _fmt_num(top_weight), n_sets)
+        return "%s 自重 × %d组" % (name_label, n_sets)
 
     reps_list = [s.get("left") for s in sets if s.get("left") is not None]
     if top_weight and reps_list and len(set(reps_list)) == 1 and len(reps_list) == n_sets:
-        return "%s %skg %d×%d" % (display_name, _fmt_num(top_weight), n_sets, reps_list[0])
+        return "%s %skg %d×%d" % (name_label, _fmt_num(top_weight), n_sets, reps_list[0])
     if top_weight and reps_list:
-        return "%s %skg（最高 %d次）" % (display_name, _fmt_num(top_weight), max(reps_list))
+        return "%s %skg（最高 %d次）" % (name_label, _fmt_num(top_weight), max(reps_list))
     if top_weight:
-        return "%s %skg × %d组" % (display_name, _fmt_num(top_weight), n_sets)
+        return "%s %skg × %d组" % (name_label, _fmt_num(top_weight), n_sets)
     if reps_list:
-        return "%s %d组（共 %d次）" % (display_name, n_sets, sum(reps_list))
-    return "%s %d组" % (display_name, n_sets)
+        return "%s %d组（共 %d次）" % (name_label, n_sets, sum(reps_list))
+    return "%s %d组" % (name_label, n_sets)
 
 
 def _find_full_set_milestones(workouts):
@@ -290,16 +297,23 @@ def _find_full_set_milestones(workouts):
                 reps_per_set = [s.get("left") for s in sets if s.get("left") is not None]
             if len(reps_per_set) != len(sets) or len(set(reps_per_set)) != 1:
                 continue
+            angles = {s.get("angle") for s in sets}
+            if len(angles) != 1:
+                continue
+            angle = next(iter(angles))
             min_rep = reps_per_set[0]
             score = (w_val, min_rep, len(sets))
             if name not in best_full or score >= best_full[name]["score"]:
-                best_full[name] = {
+                milestone = {
                     "score": score,
                     "weight": w_val,
                     "sets": len(sets),
                     "reps": min_rep,
                     "date": workout.entry_date,
                 }
+                if angle is not None:
+                    milestone["angle"] = angle
+                best_full[name] = milestone
     return best_full
 
 
@@ -385,7 +399,7 @@ def build_recomp_dashboard(workouts, metrics, today, anthropometrics=None):
             "meta": "%s 个人最佳" % b["date"][5:],
         })
 
-    priority_names = ("划船", "侧平举", "弯举", "深蹲", "哑铃摇摆", "分腿蹲", "单腿深蹲", "平板支撑")
+    priority_names = ("划船", "侧平举", "上斜卧推", "弯举", "深蹲", "哑铃摇摆", "分腿蹲", "单腿深蹲", "平板支撑")
     label_alias = {
         "划船": "单臂哑铃划船",
         "侧平举": "单侧哑铃侧平举",
@@ -401,14 +415,15 @@ def build_recomp_dashboard(workouts, metrics, today, anthropometrics=None):
             break
         if (
             move_name in full_sets
-            and move_name in ("侧平举", "划船")
+            and move_name in ("侧平举", "划船", "上斜卧推")
             and fs_weight_top(full_sets[move_name], pr_map.get(move_name))
         ):
             fs = full_sets[move_name]
+            angle_prefix = ("%s° · " % _fmt_num(fs["angle"])) if fs.get("angle") is not None else ""
             strength_milestones.append({
                 "name": label_alias.get(move_name, move_name),
                 "highlight": "%skg %d×%d" % (_fmt_num(fs["weight"]), fs["sets"], fs["reps"]),
-                "meta": "%s 满组突破" % fs["date"][5:],
+                "meta": "%s%s 满组突破" % (angle_prefix, fs["date"][5:]),
             })
         elif move_name in pr_map:
             best = pr_map[move_name]
@@ -416,10 +431,11 @@ def build_recomp_dashboard(workouts, metrics, today, anthropometrics=None):
                 hl = "%skg × %d%s" % (_fmt_num(best["weight"]), best["reps"], best["unit"])
             else:
                 hl = "自重 × %d%s" % (best["reps"], best["unit"]) if best["unit"] == "次" else "%d %s" % (best["reps"], best["unit"])
+            angle_prefix = ("%s° · " % _fmt_num(best["angle"])) if best.get("angle") is not None else ""
             strength_milestones.append({
                 "name": label_alias.get(move_name, move_name),
                 "highlight": hl,
-                "meta": "%s 最佳记录" % best["date"][5:],
+                "meta": "%s%s 最佳记录" % (angle_prefix, best["date"][5:]),
             })
 
     # 若测试集里只有不在上述优先列表中的动作，也照常补齐展示
@@ -435,10 +451,11 @@ def build_recomp_dashboard(workouts, metrics, today, anthropometrics=None):
             if best["weight"]
             else "%d %s" % (best["reps"], best["unit"])
         )
+        angle_prefix = ("%s° · " % _fmt_num(best["angle"])) if best.get("angle") is not None else ""
         strength_milestones.append({
             "name": mapped,
             "highlight": hl,
-            "meta": "%s 最佳记录" % best["date"][5:],
+            "meta": "%s%s 最佳记录" % (angle_prefix, best["date"][5:]),
         })
 
     weights = [m for m in metrics if getattr(m, "weight_kg", None)]

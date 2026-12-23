@@ -349,6 +349,26 @@ class HealthCabinTest(unittest.TestCase):
         self.assertIn("67.2", html)
         self.assertIn("data-health-body-chart", html)
 
+    def test_incline_bench_with_angles_renders_in_health_recomp(self):
+        w = Workout(
+            entry_date="2023-05-12",
+            day_type="上肢",
+            exercises=[{
+                "name": "上斜卧推",
+                "sets": [
+                    {"weight": 11.5, "left": 7, "right": 7, "angle": 30, "note": "饭后"},
+                    {"weight": 11.5, "left": 11, "right": 11, "angle": 15, "note": ""},
+                ],
+            }],
+        )
+        self.db_helper.save_workout(w, "2023-05-12")
+        with self.app.test_client() as client:
+            self._login(client)
+            html = client.get("/health").get_data(as_text=True)
+
+        self.assertIn("上斜卧推 30°/15° 11.5kg × 2组", html)
+        self.assertIn("15° · 05-12 最佳记录", html)
+
     def test_empty_workouts_and_metrics_render_gracefully(self):
         with self.app.test_client() as client:
             self._login(client)

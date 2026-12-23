@@ -25,6 +25,8 @@ from app.fitness_activity import (
     month_summary,
 )
 from app.fitness_model import (
+    ANGLE_STEPS,
+    ANGLED_MOVEMENTS,
     BODYWEIGHT_VARIANTS,
     DAY_TYPES,
     MOVEMENT_PART,
@@ -621,6 +623,8 @@ def fitness():
         record_rows=records(workouts),
         body_metrics=_body_metric_tiles(metrics, workouts),
         movements=MOVEMENTS,
+        angled_movements=ANGLED_MOVEMENTS,
+        angle_steps=ANGLE_STEPS,
         bodyweight_variants=BODYWEIGHT_VARIANTS,
         weighted_variant=WEIGHTED_VARIANT,
         day_types=DAY_TYPES,
@@ -787,14 +791,25 @@ def _parse_set(entry, kind, name):
         weight = 0
     left = _parse_number(entry.get("left"), 1, 500, "「%s」的次数" % name, integer=True)
     right = _parse_number(entry.get("right"), 1, 500, "「%s」的次数" % name, integer=True)
+    is_angled = name in ANGLED_MOVEMENTS
+    raw_angle = entry.get("angle")
+    angle = (
+        _parse_number(raw_angle, 5, 85, "「%s」的角度" % name, integer=True)
+        if (is_angled or raw_angle not in (None, ""))
+        else None
+    )
     if weight is None and left is None and right is None and not note:
         raise ValueError("「%s」有空组，删掉它或者填上数字。" % name)
     if kind == "bilateral":
         # 双侧只有一个次数，存在 left 上；right 留空，别让它看起来像漏了一侧。
-        return {"weight": weight, "left": left, "right": None, "note": note}
-    # 只记了重量、次数没记下来是真实会发生的（历史记录里就有），照存，
-    # 容量那天会标成“未记录”而不是零——路由不该比模型更严。
-    return {"weight": weight, "left": left, "right": right, "note": note}
+        result = {"weight": weight, "left": left, "right": None, "note": note}
+    else:
+        # 只记了重量、次数没记下来是真实会发生的（历史记录里就有），照存，
+        # 容量那天会标成“未记录”而不是零——路由不该比模型更严。
+        result = {"weight": weight, "left": left, "right": right, "note": note}
+    if is_angled or angle is not None:
+        result["angle"] = angle
+    return result
 
 
 def _parse_number(value, minimum, maximum, label, integer=False):
@@ -835,16 +850,19 @@ def _previous_session_label(workouts, today):
 
 
 def _repeat_template(workouts, today):
-    """上一次训练的动作与重量，供「套用上次」。次数不带——那要当场练出来。"""
+    """上一次训练的动作与重量（含角度），供「套用上次」。次数不带——那要当场练出来。"""
     for workout in workouts:
         if workout.entry_date < today.isoformat() and workout.exercises:
-            return [
-                {
-                    "name": exercise.get("name"),
-                    "sets": [{"weight": entry.get("weight")} for entry in exercise.get("sets") or []],
-                }
-                for exercise in workout.exercises
-            ]
+            result = []
+            for exercise in workout.exercises:
+                sets = []
+                for entry in exercise.get("sets") or []:
+                    item = {"weight": entry.get("weight")}
+                    if entry.get("angle") is not None:
+                        item["angle"] = entry.get("angle")
+                    sets.append(item)
+                result.append({"name": exercise.get("name"), "sets": sets})
+            return result
     return []
 
 

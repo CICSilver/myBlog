@@ -17,9 +17,13 @@
 {% macro run_label(row, run) -%}
   {% if row.kind == "static" %}
   {% elif row.kind == "bodyweight" %}{{ run.variant }}{% if run.weight %} {{ kg(run.weight) }} kg{% endif %}
-  {% elif run.weight is none %}未记重量
-  {% elif run.weight == 0 %}自重
-  {% else %}{{ kg(run.weight) }} kg{% endif %}
+  {% else -%}
+    {% set angle = run.get('angle') -%}
+    {% set prefix = (kg(angle) ~ "° · ") if angle is not none else "" -%}
+    {% if run.weight is none %}{{ prefix }}未记重量
+    {% elif run.weight == 0 %}{{ prefix }}自重
+    {% else %}{{ prefix }}{{ kg(run.weight) }} kg{% endif -%}
+  {% endif %}
 {%- endmacro %}
 
 {# 单侧两边一样就写“各 8”，不一样才分开写——哪一组左右拉开了，一眼就跳出来。 #}
@@ -38,7 +42,7 @@
 
 {% block extra_head %}
 <link rel="stylesheet" href="{{ url_for('static', filename='css/diary-calendar.css') }}?v=20260918">
-<link rel="stylesheet" href="{{ url_for('static', filename='css/fitness.css') }}?v=20261124-v2">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/fitness.css') }}?v=20261214-incline">
 {% endblock %}
 
 {% block site_header %}
@@ -252,6 +256,8 @@
             {# 服务端今天已有记录时，草稿不静默覆盖，改成问一句 #}
             data-saved="{{ '1' if today_workout else '0' }}"
             data-weights="{{ weight_steps | join(',') }}"
+            data-angled="{{ angled_movements | join(',') }}"
+            data-angles="{{ angle_steps | join(',') }}"
             aria-labelledby="fit-editor-title"
           >
             <div class="fit-composer-head">
@@ -264,7 +270,8 @@
             <div class="fit-exercise-stack" data-exercise-stack>
               {% for exercise in (today_workout.exercises if today_workout else []) %}
                 {% set row = today_workout.exercise_rows[loop.index0] %}
-                <article class="fit-exercise{% if row.kind == 'unilateral' %} is-unilateral{% elif row.kind == 'static' %} is-static{% elif row.kind == 'bodyweight' %} is-bodyweight{% endif %}" data-exercise="{{ row.name }}" data-kind="{{ row.kind }}">
+                {% set is_angled = row.name in angled_movements %}
+                <article class="fit-exercise{% if row.kind == 'unilateral' %} is-unilateral{% elif row.kind == 'static' %} is-static{% elif row.kind == 'bodyweight' %} is-bodyweight{% endif %}{% if is_angled %} is-angled{% endif %}" data-exercise="{{ row.name }}" data-kind="{{ row.kind }}"{% if is_angled %} data-angled="1"{% endif %}>
                   <div class="fit-exercise-head">
                     <span class="fit-exercise-index">{{ '%02d' % loop.index }}</span>
                     <h3>{{ row.name }}</h3>
@@ -281,9 +288,9 @@
                       {% elif row.kind == 'bodyweight' %}
                         <span>组</span><span>次数</span><span>做法</span><span>加重<i>kg</i></span><span></span>
                       {% elif row.kind == 'unilateral' %}
-                        <span>组</span><span>重量<i>kg</i></span><span class="is-side">左<i>次</i></span><span class="is-side">右<i>次</i></span><span></span>
+                        <span>组</span>{% if is_angled %}<span>角度</span>{% endif %}<span>重量<i>kg</i></span><span class="is-side">左<i>次</i></span><span class="is-side">右<i>次</i></span><span></span>
                       {% else %}
-                        <span>组</span><span>重量<i>kg</i></span><span>次数</span><span></span>
+                        <span>组</span>{% if is_angled %}<span>角度</span>{% endif %}<span>重量<i>kg</i></span><span>次数</span><span></span>
                       {% endif %}
                     </div>
                     {% for entry in exercise.sets %}
@@ -300,6 +307,18 @@
                           </select></label>
                           <label class="fit-field is-added"><input value="{{ entry.weight if entry.weight is not none }}" data-field="weight" inputmode="decimal" placeholder="加重" list="fit-weight-steps" aria-label="第 {{ loop.index }} 组加了多少公斤"></label>
                         {% else %}
+                          {% if is_angled %}
+                            {% set cur_angle = entry.get('angle') %}
+                            <label class="fit-field is-angle"><select data-field="angle" aria-label="第 {{ loop.index }} 组角度">
+                              {% if cur_angle is none %}<option value="" selected>—°</option>{% endif %}
+                              {% for deg in angle_steps %}
+                                <option value="{{ deg }}"{% if cur_angle == deg %} selected{% endif %}>{{ deg }}°</option>
+                              {% endfor %}
+                              {% if cur_angle is not none and cur_angle not in angle_steps %}
+                                <option value="{{ cur_angle }}" selected>{{ kg(cur_angle) }}°</option>
+                              {% endif %}
+                            </select></label>
+                          {% endif %}
                           <label class="fit-field"><input value="{{ entry.weight if entry.weight is not none }}" data-field="weight" inputmode="decimal" placeholder="kg" aria-label="第 {{ loop.index }} 组重量"></label>
                           <label class="fit-field"><input value="{{ entry.left if entry.left is not none }}" data-field="left" inputmode="numeric" placeholder="{{ '左' if row.kind == 'unilateral' else '次' }}" aria-label="第 {{ loop.index }} 组{{ '左侧' if row.kind == 'unilateral' }}次数"></label>
                           {% if row.kind == 'unilateral' %}
@@ -321,7 +340,7 @@
             <div class="fit-add-row" data-add-row>
               <span class="fit-chip-label">继续添加</span>
               {% for name, kind, part in movements %}
-                <button type="button" class="fit-chip" data-move="{{ name }}" data-kind="{{ kind }}"{% if name in used %} hidden{% endif %}>{{ name }}</button>
+                <button type="button" class="fit-chip" data-move="{{ name }}" data-kind="{{ kind }}"{% if name in angled_movements %} data-angled="1"{% endif %}{% if name in used %} hidden{% endif %}>{{ name }}</button>
               {% endfor %}
             </div>
 
@@ -454,7 +473,7 @@
             <ul class="fit-pr-list">
               {% for name, best in record_rows %}
                 <li>
-                  <b>{{ name }}</b>
+                  <b>{{ name }}{% if best.get('angle') is not none %}<em class="fit-pr-angle">{{ kg(best.get('angle')) }}°</em>{% endif %}</b>
                   <span class="fit-pr-value">{% if best.weight %}{{ best.weight }}<i>kg</i> <s>× {{ best.reps }} {{ best.unit }}</s>{% else %}{{ best.reps }}<i>{{ best.unit }}</i>{% endif %}</span>
                   <span class="fit-pr-delta is-flat">{{ best.date[5:7] | int }}/{{ best.date[8:10] | int }}</span>
                 </li>
@@ -506,5 +525,5 @@
 {% block extra_scripts %}
 <script>window.__fitnessLastSession = {{ repeat_template | tojson }};</script>
 <script src="{{ url_for('static', filename='js/diary-calendar.js') }}?v=20260918"></script>
-<script src="{{ url_for('static', filename='js/fitness.js') }}?v=20261212-rdl-crunch"></script>
+<script src="{{ url_for('static', filename='js/fitness.js') }}?v=20261214-incline"></script>
 {% endblock %}
