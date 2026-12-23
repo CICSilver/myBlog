@@ -16,6 +16,8 @@ BLOG_ADMIN_LOGIN_PATH = _env("BLOG_ADMIN_LOGIN_PATH", "/__silver-admin-login")
 BLOG_VISITOR_PASSWORD = _env("BLOG_VISITOR_PASSWORD")
 BLOG_VISITOR_PASSWORD_HASH = _env("BLOG_VISITOR_PASSWORD_HASH")
 BLOG_VISITOR_LOGIN_PATH = _env("BLOG_VISITOR_LOGIN_PATH", "/visitor-login")
+BLOG_FITNESS_API_READ_TOKEN = _env("BLOG_FITNESS_API_READ_TOKEN")
+BLOG_FITNESS_API_WRITE_TOKEN = _env("BLOG_FITNESS_API_WRITE_TOKEN")
 BLOG_SECRET_KEY = _env("BLOG_SECRET_KEY")
 BLOG_TRUST_PROXY_HEADERS = _env("BLOG_TRUST_PROXY_HEADERS", "false").lower() in (
     "1",
@@ -32,4 +34,6 @@ BLOG_TIMEZONE = _env("BLOG_TIMEZONE", "Asia/Shanghai")
 # BLOG_ADMIN_PASSWORD = "change-this-admin-password"
 # BLOG_VISITOR_PASSWORD = "change-this-visitor-password"
 # BLOG_VISITOR_PASSWORD_HASH = "scrypt:..."
+# BLOG_FITNESS_API_READ_TOKEN = "change-this-fitness-read-token"
+# BLOG_FITNESS_API_WRITE_TOKEN = "change-this-fitness-write-token"
 # BLOG_SECRET_KEY = "change-this-random-secret-key"

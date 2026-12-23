@@ -88,6 +88,8 @@ def create_app():
     )
 
     app.register_blueprint(main)
+    from app.fitness_api import fitness_api
+    app.register_blueprint(fitness_api)
     app.add_url_rule(
         app.config["ADMIN_LOGIN_PATH"],
         endpoint="admin_login",

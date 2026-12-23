@@ -14,7 +14,7 @@ from app.view_filter import (
 from flask import current_app, has_app_context
 from tinydb import Query
 from tinydb.table import Document
-from datetime import datetime
+from datetime import date, datetime
 from pypinyin import lazy_pinyin
 from urllib.parse import urlparse
 import re
@@ -970,17 +970,31 @@ class DatabaseHelper:
             if workout.entry_date.startswith(prefix)
         ]
 
-    def save_workout(self, workout: Workout, today):
-        """保存当天训练；同一天已有记录时整条替换。
+    def save_workout(self, workout: Workout, today, allow_past=False):
+        """保存训练记录；同一天已有记录时整条替换。
 
-        和日记一样只允许写当天：训练是当场记的，补记历史走导入脚本。
+        默认只允许写当天（网页端保持既有约束）；API 调用传入 allow_past=True 时
+        允许补录或更新过去日期（>= 2000-01-01 且 <= today），禁止写入未来日期。
         """
         with self.db.transaction():
             if not isinstance(workout, Workout):
                 raise TypeError("Expected a Workout instance")
-            if workout.entry_date != today:
+            if allow_past:
+                if (
+                    not isinstance(workout.entry_date, str)
+                    or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", workout.entry_date)
+                ):
+                    raise ValueError("训练日期格式不正确。")
+                target_day = date.fromisoformat(workout.entry_date)
+                if target_day.year < 2000:
+                    raise ValueError("训练日期年份需不早于 2000 年。")
+                today_day = date.fromisoformat(today)
+                if target_day > today_day:
+                    raise ValueError("不能记录未来的训练日期。")
+            elif workout.entry_date != today:
                 raise ValueError("只能保存当天的训练。")
 
+            is_today = workout.entry_date == today
             existing = self.workout_table.get(Query().entry_date == workout.entry_date)
             if existing:
                 data = workout.to_dict()
@@ -988,12 +1002,20 @@ class DatabaseHelper:
                 _snapshot_history("pre-update-workout", store=self.db)
                 self.workout_table.update(data, doc_ids=[existing.doc_id])
                 _snapshot_history("post-update-workout", store=self.db)
-                return {"status": "success", "operation": "updated", "message": "今日训练更新成功。"}
+                return {
+                    "status": "success",
+                    "operation": "updated",
+                    "message": "今日训练更新成功。" if is_today else "训练记录更新成功。",
+                }
 
             _snapshot_history("pre-insert-workout", store=self.db)
             self._insert_with_random_id(self.workout_table, workout.to_dict())
             _snapshot_history("post-insert-workout", store=self.db)
-            return {"status": "success", "operation": "inserted", "message": "今日训练保存成功。"}
+            return {
+                "status": "success",
+                "operation": "inserted",
+                "message": "今日训练保存成功。" if is_today else "训练记录保存成功。",
+            }
 
     def get_body_metrics(self):
         """全部身体数据，日期从早到晚。"""
@@ -1017,9 +1039,13 @@ class DatabaseHelper:
                 for key, value in data.items():
                     if value is not None and value != "":
                         merged[key] = value
+                _snapshot_history("pre-update-body-metric", store=self.db)
                 self.body_metric_table.update(merged, doc_ids=[existing.doc_id])
+                _snapshot_history("post-update-body-metric", store=self.db)
                 return "updated"
+            _snapshot_history("pre-insert-body-metric", store=self.db)
             self._insert_with_random_id(self.body_metric_table, data)
+            _snapshot_history("post-insert-body-metric", store=self.db)
             return "inserted"
 
     def _insert_with_random_id(self, table, data):

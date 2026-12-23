@@ -10,6 +10,7 @@ from urllib.parse import urlparse
 from flask import (
     abort,
     current_app,
+    g,
     jsonify,
     make_response,
     redirect,
@@ -24,6 +25,8 @@ from werkzeug.security import check_password_hash
 ADMIN_SESSION_KEY = "admin_authenticated"
 CSRF_SESSION_KEY = "csrf_token"
 VISITOR_SESSION_KEY = "visitor_authenticated"
+FITNESS_API_READ_TOKEN_KEY = "BLOG_FITNESS_API_READ_TOKEN"
+FITNESS_API_WRITE_TOKEN_KEY = "BLOG_FITNESS_API_WRITE_TOKEN"
 VISITOR_RATE_LIMIT_WINDOW_SECONDS = 300
 VISITOR_RATE_LIMIT_MAX_FAILURES = 15
 VISITOR_RATE_LIMIT_MAX_TRACKED_KEYS = 2048
@@ -91,6 +94,9 @@ def clear_visitor_rate_limits():
 
 
 def require_visitor_auth():
+    if request.path == "/api/fitness" or request.path.startswith("/api/fitness/"):
+        return _guard_fitness_api_namespace()
+
     if not is_visitor_gate_active():
         return None
 
@@ -239,6 +245,116 @@ def admin_logout():
     session.pop(ADMIN_SESSION_KEY, None)
     session.pop(CSRF_SESSION_KEY, None)
     return jsonify({"status": "success", "message": "已退出登录。"})
+
+
+def _get_fitness_api_tokens():
+    read_token = _get_config_value(FITNESS_API_READ_TOKEN_KEY)
+    write_token = _get_config_value(FITNESS_API_WRITE_TOKEN_KEY)
+    return (
+        read_token if _has_text(read_token) else None,
+        write_token if _has_text(write_token) else None,
+    )
+
+
+def _extract_fitness_api_token():
+    auth_header = request.headers.get("Authorization")
+    if isinstance(auth_header, str) and auth_header.strip():
+        parts = auth_header.strip().split(None, 1)
+        if len(parts) == 2 and parts[0].lower() == "bearer":
+            token = parts[1].strip()
+            return token or None
+        # 显式传入了非 Bearer 的 Authorization 头，不回退到备选头
+        return None
+
+    fallback = request.headers.get("X-Fitness-Token")
+    if isinstance(fallback, str):
+        token = fallback.strip()
+        return token or None
+
+    return None
+
+
+def _fitness_api_error_response(code, message, status, www_authenticate=None):
+    response = make_response(
+        jsonify({"status": "error", "code": code, "message": message}),
+        status,
+    )
+    response.headers["Cache-Control"] = "no-store"
+    if www_authenticate:
+        response.headers["WWW-Authenticate"] = www_authenticate
+    return response
+
+
+def _authenticate_fitness_api(require_write=False):
+    read_token, write_token = _get_fitness_api_tokens()
+    if not read_token and not write_token:
+        return None, _fitness_api_error_response(
+            "fitness_api_disabled",
+            "健身 API 尚未配置访问令牌。",
+            503,
+        )
+
+    supplied = _extract_fitness_api_token()
+    is_write = bool(
+        write_token and supplied and hmac.compare_digest(supplied, write_token)
+    )
+    is_read = bool(
+        read_token and supplied and hmac.compare_digest(supplied, read_token)
+    )
+    scope = "write" if is_write else ("read" if is_read else None)
+    if scope is None:
+        return None, _fitness_api_error_response(
+            "unauthorized",
+            "缺少有效的健身 API 访问令牌。",
+            401,
+            www_authenticate='Bearer realm="fitness-api"',
+        )
+
+    if require_write and scope != "write":
+        return None, _fitness_api_error_response(
+            "insufficient_scope",
+            "当前令牌为只读权限，无法执行写入操作。",
+            403,
+        )
+
+    g.fitness_api_scope = scope
+    return scope, None
+
+
+def _guard_fitness_api_namespace():
+    _, error_response = _authenticate_fitness_api(require_write=False)
+    if error_response is not None:
+        return error_response
+
+    routing_exc = request.routing_exception
+    if routing_exc is not None:
+        if getattr(routing_exc, "code", None) == 405:
+            return _fitness_api_error_response(
+                "method_not_allowed",
+                "该健身 API 接口不支持当前请求方法。",
+                405,
+            )
+        return _fitness_api_error_response(
+            "not_found",
+            "未找到该健身 API 接口。",
+            404,
+        )
+
+    return None
+
+
+def fitness_api_auth_required(require_write=False):
+    def decorator(view):
+        @wraps(view)
+        def wrapped(*args, **kwargs):
+            _, error_response = _authenticate_fitness_api(require_write=require_write)
+            if error_response is not None:
+                return error_response
+            return view(*args, **kwargs)
+
+        return wrapped
+
+    return decorator
 
 
 def _expects_json_response():
